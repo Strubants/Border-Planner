@@ -178,14 +178,84 @@ function setNav(active) {
 }
 
 document.querySelectorAll('#nav button').forEach(b => {
-  b.onclick = () => ({ list: showList, garden: showGarden, plants: showPlants })[b.dataset.nav]();
+  b.onclick = () => ({ list: showList, garden: showGarden, plants: () => showPlants(), settings: showSettings })[b.dataset.nav]();
 });
 $('gear').onclick = () => showSettings();
 
 // ---------- dialogs ----------
+// ---------- form widgets (segmented controls, month chips, colour swatches, steppers) ----------
+const SWATCHES = ['#d4647a', '#e0794b', '#e3a93b', '#f3ede0', '#9a7bc4', '#6c8fd0', '#8fb06a', '#e8a2c1'];
+function enhance(d) {
+  d.querySelectorAll('select.seg').forEach(sel => {
+    const wrap = document.createElement('div');
+    wrap.className = 'seg';
+    wrap.setAttribute('role', 'group');
+    const opts = [...sel.options].filter(o => o.value !== '' && o.value !== '__new__');
+    const draw = () => {
+      wrap.classList.toggle('autofilled', sel.classList.contains('autofilled'));
+      wrap.querySelectorAll('button').forEach(b => { const on = b.dataset.v === sel.value; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+    };
+    for (const o of opts) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.v = o.value; b.textContent = o.textContent.replace(/\s*\(.*\)/, '');
+      b.onclick = () => { sel.value = sel.value === o.value && sel.dataset.clear !== '0' ? '' : o.value; sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('change', { bubbles: true })); };
+      wrap.append(b);
+    }
+    sel.classList.add('seg-src');
+    sel.after(wrap);
+    sel.addEventListener('change', draw);
+    draw();
+  });
+  const months = d.querySelector('#pl-months');
+  if (months) {
+    const from = d.querySelector('#pl-from'), to = d.querySelector('#pl-to');
+    let picking = false;
+    const draw = () => {
+      const f = +from.value, t = +to.value;
+      months.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', blooms({ bloomFrom: f, bloomTo: t }, i + 1)));
+      months.classList.toggle('autofilled', from.classList.contains('autofilled') || to.classList.contains('autofilled'));
+      const hint = d.querySelector('#pl-months-hint');
+      if (hint) hint.textContent = picking ? 'Now tap the last month it blooms.' : f && t ? `Blooms ${MONTHS[f - 1]} to ${MONTHS[t - 1]}. Tap a month to change it.` : 'Tap the first and last month it blooms.';
+    };
+    MONTHS.forEach((m, i) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = m;
+      b.onclick = () => {
+        if (!picking) { from.value = to.value = String(i + 1); picking = true; } else { to.value = String(i + 1); picking = false; }
+        from.dispatchEvent(new Event('change', { bubbles: true })); to.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      months.append(b);
+    });
+    from.addEventListener('change', draw); to.addEventListener('change', draw);
+    draw();
+  }
+  const sw = d.querySelector('#pl-swatches'), col = d.querySelector('#pl-color');
+  if (sw && col) {
+    const draw = () => {
+      sw.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.c.toLowerCase() === col.value.toLowerCase()));
+      col.classList.toggle('custom', ![...sw.querySelectorAll('button')].some(b => b.dataset.c.toLowerCase() === col.value.toLowerCase()));
+    };
+    for (const c of SWATCHES) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.c = c; b.style.background = c; b.setAttribute('aria-label', 'Colour ' + c);
+      b.onclick = () => { col.value = c; col.dispatchEvent(new Event('input', { bubbles: true })); };
+      sw.append(b);
+    }
+    col.addEventListener('input', draw); col.addEventListener('change', draw);
+    draw();
+  }
+  d.querySelectorAll('.stepper').forEach(st => {
+    const inp = st.querySelector('input');
+    const bump = n => { inp.value = Math.max(0, (+inp.value || 0) + n) || ''; inp.dispatchEvent(new Event('input', { bubbles: true })); };
+    st.querySelector('.st-minus').onclick = () => bump(-1);
+    st.querySelector('.st-plus').onclick = () => bump(1);
+  });
+}
+
 function openDialog(html, onMount) {
   dlg.innerHTML = html;
   if (!dlg.open) dlg.showModal();
+  enhance(dlg);
   onMount?.(dlg);
 }
 const closeDialog = () => dlg.open && dlg.close();
@@ -194,8 +264,9 @@ const closeDialog = () => dlg.open && dlg.close();
 function ask(message, okLabel = 'Delete', danger = true) {
   return new Promise(resolve => {
     const d = document.createElement('dialog');
-    d.innerHTML = `<p style="margin-top:0">${esc(message)}</p>
-      <div class="dlg-btns"><button class="btn alt" data-r="0">Cancel</button><button class="btn${danger ? ' danger' : ''}" data-r="1">${esc(okLabel)}</button></div>`;
+    d.classList.add('confirm');
+    d.innerHTML = `<div class="confirm-icon${danger ? ' danger' : ''}">${danger ? ICONS.trash : ICONS.check}</div><p class="confirm-text">${esc(message)}</p>
+      <div class="dlg-btns stack"><button class="btn alt" data-r="0">Cancel</button><button class="btn${danger ? ' danger' : ''}" data-r="1">${esc(okLabel)}</button></div>`;
     d.onclose = () => d.remove();
     d.addEventListener('click', e => {
       const r = e.target.dataset?.r;
@@ -253,6 +324,10 @@ function showList() {
   head.innerHTML = `<p class="muted">${data.borders.length} border${data.borders.length === 1 ? '' : 's'}${total ? ` · ${total} plants` : ''}</p><button class="btn" type="button" id="list-new">+ New border</button>`;
   items.append(head);
   head.querySelector('#list-new').onclick = newBorderDialog;
+  const pill = document.createElement('div');
+  pill.className = 'sync-pill';
+  pill.innerHTML = `${ICONS.check}<span>${cloudUser ? 'Synced with your account' : 'All changes saved on this device'}</span>`;
+  items.append(pill);
   const grid = document.createElement('div');
   grid.className = 'card-grid';
   items.append(grid);
@@ -628,6 +703,7 @@ function openEditor(borderId) {
     actions: [{ label: '⋮', onClick: () => borderMenu(border) }],
   });
   main.innerHTML = `
+    <div id="modes" class="mode-bar"></div>
     <div id="stage"><svg id="sat"></svg><svg id="svg"></svg><div id="stage-top"><div id="hint" role="status"></div><div id="type-filter" class="type-filter" aria-label="Show plant types"></div></div>
       <div id="point-pop" hidden></div>
       <div id="legend" hidden></div>
@@ -1005,7 +1081,7 @@ function openEditor(borderId) {
       btn('pencil', 'Edit shapes', { on: modeOn('edit'), fn: goMode('edit'), disabled: !hasBorder, text: true }),
       btn('plus', 'Add plants', { on: modeOn('drawZone'), fn: goMode('drawZone'), disabled: !hasBorder, text: true }),
     );
-    tools.append(modes);
+    $('modes').replaceChildren(modes);
     const n = st.draft.length, drawTitle = st.mode === 'drawBorder' ? 'Draw the border' : 'Mark the planted area';
     const closeHelp = n < 3 ? `Tap ${3 - n} more to make a shape.` : 'Keep tapping corners, or tap the green first point (or Finish) to close it.';
     const H = {
@@ -1414,7 +1490,7 @@ function zoneDialog(border, zone, onClose, isNew) {
     <div class="plant" data-id="${e.id}">
       <label>Plant</label><select class="p-plant">${plantOptions(e.plantId)}</select>
       ${p ? `<div class="muted" style="margin-top:4px"><span class="dot" style="background:${esc(p.color)}"></span>${esc(plantSummary(p))}</div>` : ''}
-      <div class="row"><div class="grow"><label>Amount planted</label><input type="number" inputmode="numeric" min="0" step="1" class="p-count" value="${e.count ? esc(e.count) : ''}" placeholder="e.g. 20 bulbs"></div>
+      <div class="row"><div class="grow"><label>Amount planted</label><div class="stepper"><button type="button" class="st-minus" aria-label="Fewer">−</button><input type="number" inputmode="numeric" min="0" step="1" class="p-count" value="${e.count ? esc(e.count) : ''}" placeholder="0"><button type="button" class="st-plus" aria-label="More">+</button></div></div>
       <div class="grow"><label>Planted on</label><input type="date" class="p-date" value="${esc(e.planted)}"></div></div>
       <label>Note (optional)</label><input type="text" class="p-note" value="${esc(e.note)}">
       <div class="dlg-btns" style="margin-top:6px">${p ? '<button class="btn alt p-edit">Edit plant</button>' : ''}<button class="btn danger p-del">Remove</button></div>
@@ -1434,12 +1510,12 @@ function zoneDialog(border, zone, onClose, isNew) {
   const meta = { name: zone.name, light: zone.light, water: zone.water };
 
   function draw(plants) {
-    openDialog(`<h2>${isNew ? 'New zone' : 'Zone'}</h2>
+    openDialog(`<div class="sheet-grab"></div><h2>${isNew ? 'New zone' : 'Zone details'}</h2>
       <div class="muted">${m2(polygonArea(zone.points) / 100)} m²</div>
       <label>Zone name (optional)</label><input type="text" id="z-name" value="${esc(meta.name)}">
-      <div class="row"><div class="grow"><label>Light level</label><select id="z-light">${opts(SUN, meta.light)}</select></div>
-      <div class="grow"><label>Water</label><select id="z-water">${opts(ZONE_WATER, meta.water)}</select></div></div>
-      <div class="muted" style="margin:10px 0 0">Plants in this zone</div>
+      <label>Light</label><select id="z-light" class="seg">${opts(SUN, meta.light)}</select>
+      <label>Water needs</label><select id="z-water" class="seg">${opts(ZONE_WATER, meta.water)}</select>
+      <h3 class="sec-title">Plants in this zone</h3>
       <div id="plants">${plants.map(plantHtml).join('')}</div>
       <button class="btn alt" id="z-add">+ Add plant</button>
       <div class="dlg-btns"><button class="btn danger" id="z-del">Delete zone</button><button class="btn alt" id="z-cancel">${isNew ? 'Skip' : 'Cancel'}</button><button class="btn" id="z-save">Save</button></div>`,
@@ -1496,17 +1572,19 @@ function plantSummary(p) {
 function plantDialog(plant, onDone, onCancel, canDelete = false) {
   const p = plant ?? { id: uid(), name: '', color: '#e8a2c1', bloomFrom: 0, bloomTo: 0, water: '', sun: '', notes: '', type: '' };
   openDialog(`<h2>${plant ? 'Edit plant' : 'New plant'}</h2>
-    ${plant ? '<p class="muted">Changes apply to every zone that uses this plant.</p>' : ''}
+    ${plant ? '<p class="shared-note">Changes apply to every zone that uses this plant.</p>' : ''}
     <label>Name</label>
     <div class="row"><input type="text" id="pl-name" class="grow" value="${esc(p.name)}" placeholder="e.g. Tulip ‘Queen of Night’">
     <button class="btn alt" type="button" id="pl-autofill">✨ Autofill with AI</button></div>
     <p class="muted autofill-msg" id="pl-autofill-msg" hidden></p>
-    <label>Type (required)</label><select id="pl-type"><option value="">Choose a type…</option>${PLANT_TYPES.map(([k, l]) => `<option value="${k}"${p.type === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
-    <div class="row"><div class="grow"><label>Blooms from</label><select id="pl-from">${monthOptions(p.bloomFrom)}</select></div>
-    <div class="grow"><label>until</label><select id="pl-to">${monthOptions(p.bloomTo)}</select></div>
-    <div><label>Colour</label><input type="color" id="pl-color" value="${esc(p.color)}"></div></div>
-    <div class="row"><div class="grow"><label>Water</label><select id="pl-water">${opts(WATER, p.water)}</select></div>
-    <div class="grow"><label>Sun / shade</label><select id="pl-sun">${opts(SUN, p.sun)}</select></div></div>
+    <label>Type (required)</label><select id="pl-type" class="seg" data-clear="0"><option value="">Choose a type…</option>${PLANT_TYPES.map(([k, l]) => `<option value="${k}"${p.type === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
+    <label>Bloom months</label>
+    <div class="months" id="pl-months"></div><p class="muted" id="pl-months-hint"></p>
+    <select id="pl-from" class="seg-src">${monthOptions(p.bloomFrom)}</select><select id="pl-to" class="seg-src">${monthOptions(p.bloomTo)}</select>
+    <label>Bloom colour</label>
+    <div class="swatch-row"><div class="swatches" id="pl-swatches"></div><input type="color" id="pl-color" value="${esc(p.color)}" aria-label="Custom colour"></div>
+    <div class="row two"><div class="grow"><label>Water</label><select id="pl-water" class="seg">${opts(WATER, p.water)}</select></div>
+    <div class="grow"><label>Sun / shade</label><select id="pl-sun" class="seg">${opts(SUN, p.sun)}</select></div></div>
     <label>Height (cm)</label><input type="number" id="pl-height" min="0" max="3000" step="1" inputmode="numeric" value="${p.height || ''}" placeholder="e.g. 60">
     <label>Notes</label><textarea id="pl-notes" rows="2">${esc(p.notes)}</textarea>
     <div class="dlg-btns">${plant && canDelete ? '<button class="btn danger" id="pl-del">Delete</button>' : ''}<button class="btn alt" id="pl-cancel">Cancel</button><button class="btn" id="pl-save">Save</button></div>`,
@@ -1529,6 +1607,8 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
           if (value === '' || value === 0 || value == null) return;
           el.value = value;
           el.classList.add('autofilled');
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          el.dispatchEvent(new Event('input', { bubbles: true }));
         };
         set('#pl-from', r.bloomFrom);
         set('#pl-to', r.bloomTo);
@@ -1601,13 +1681,36 @@ function calendarDialog(borders) {
 }
 
 // ---------- plants overview ----------
-function showPlants() {
+let plantsTab = 'library';
+function showPlants(tab = plantsTab) {
+  plantsTab = tab;
   setNav('plants');
-  setHeader('Plants', { actions: [
-    { label: 'Bloom calendar', onClick: () => calendarDialog(data.borders) },
-    { label: '+ Add', onClick: () => plantDialog(null, showPlants) },
-  ] });
-  main.innerHTML = `<div class="pad page"><input type="text" id="q" class="search" placeholder="Search ${data.plants.length || ''} plants…"><div class="type-filter chips" id="pl-types"></div><div id="res" class="card-grid" style="margin-top:12px"></div></div>`;
+  setHeader('Plants', { actions: [{ label: '+ Add plant', onClick: () => plantDialog(null, () => showPlants()) }] });
+  main.innerHTML = '<div class="pad page"><div class="seg tabs" id="pl-tabs"><button type="button" data-t="library">Library</button><button type="button" data-t="calendar">Bloom calendar</button></div><div id="pl-body"></div></div>';
+  $('pl-tabs').querySelectorAll('button').forEach(b => {
+    b.classList.toggle('on', b.dataset.t === tab);
+    b.onclick = () => showPlants(b.dataset.t);
+  });
+  if (tab === 'calendar') return drawBloomCalendar($('pl-body'));
+  drawPlantLibrary($('pl-body'));
+}
+
+function drawBloomCalendar(root) {
+  const now = new Date().getMonth() + 1;
+  const withBloom = [...data.plants].filter(p => p.bloomFrom && p.bloomTo).sort(byName);
+  const none = data.plants.filter(p => !(p.bloomFrom && p.bloomTo));
+  const nowList = withBloom.filter(p => blooms(p, now));
+  if (!data.plants.length) { root.innerHTML = '<p class="muted" style="margin-top:14px">No plants yet. Add plants with their bloom months to see the colour calendar.</p>'; return; }
+  const full = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const head = MONTHS.map((m, i) => `<span class="cal-m${i + 1 === now ? ' now' : ''}">${m[0]}</span>`).join('');
+  const rows = withBloom.map(p => `<div class="cal-row"><span class="cal-name">${esc(p.name)}</span>${MONTHS.map((m, i) => `<span class="cal-cell${blooms(p, i + 1) ? ' on' : ''}" style="${blooms(p, i + 1) ? `background:${esc(p.color)}` : ''}" title="${esc(p.name)} · ${m}"></span>`).join('')}</div>`).join('');
+  root.innerHTML = `<div class="bloom-now"><span class="bn-icon">${ICONS.tag}</span><div><b>In bloom in ${full[now - 1]}</b><small>${nowList.length} of ${data.plants.length} plants${nowList.length ? ' · ' + nowList.slice(0, 3).map(p => esc(p.name)).join(', ') + (nowList.length > 3 ? '…' : '') : ''}</small></div></div>
+    <div class="cal-grid"><div class="cal-row cal-head"><span class="cal-name"></span>${head}</div>${rows}</div>
+    <p class="muted">Cells show each plant's bloom months in its own colour.${none.length ? ` Not shown (no bloom months set): ${none.map(p => esc(p.name)).join(', ')}.` : ''}</p>`;
+}
+
+function drawPlantLibrary(root) {
+  root.innerHTML = `<input type="text" id="q" class="search" placeholder="Search ${data.plants.length || ''} plants…"><div class="type-filter chips" id="pl-types"></div><div id="res" class="card-grid" style="margin-top:12px"></div>`;
   let typeSel = '';
   const chipBox = $('pl-types');
   for (const [k, l] of [['', 'All'], ...PLANT_TYPES]) {
@@ -1619,7 +1722,7 @@ function showPlants() {
   const draw = () => {
     const q = $('q').value.trim().toLowerCase();
     const rows = data.plants.filter(p => (!q || p.name.toLowerCase().includes(q)) && (!typeSel || p.type === typeSel)).sort(byName);
-    $('res').innerHTML = rows.length ? '' : `<p class="muted">${data.plants.length ? 'No plants found.' : 'No plants yet. Tap “+ Add” to add your first plant, or use Autofill to fill in details with AI.'}</p>`;
+    $('res').innerHTML = rows.length ? '' : `<p class="muted">${data.plants.length ? 'No plants found.' : 'No plants yet. Tap “+ Add plant” to add your first plant, or use Autofill to fill in details with AI.'}</p>`;
     for (const p of rows) {
       const places = data.borders.flatMap(b => b.zones.flatMap(z => z.plants.filter(e => e.plantId === p.id)
         .map(e => `${b.name} – ${z.name || 'Unnamed zone'}${e.planted ? ' (planted ' + e.planted + ')' : ''}`)));
@@ -1628,7 +1731,7 @@ function showPlants() {
       c.innerHTML = `<span class="swatch" style="background:${esc(p.color)}"></span><div class="plant-info"><b>${esc(p.name)}</b>
         <div class="muted">${esc(plantSummary(p))}</div>
         <div class="muted" style="margin-top:4px">${places.length ? 'Planted in:<br>' + places.map(esc).join('<br>') : 'Not planted yet'}</div></div>`;
-      c.onclick = () => plantDialog(p, showPlants, null, true);
+      c.onclick = () => plantDialog(p, () => showPlants(), null, true);
       $('res').append(c);
     }
   };
@@ -1640,7 +1743,7 @@ function showPlants() {
 const isEmptyData = d => !d.borders?.length && !d.plants?.length && !d.gardens?.length && !d.garden;
 
 function refreshView() {
-  ({ list: showList, plants: showPlants, settings: showSettings })[currentNav]?.();
+  ({ list: showList, plants: () => showPlants(), settings: showSettings })[currentNav]?.();
 }
 
 // Replaces local data with the cloud copy and links this device to that revision.
@@ -1798,7 +1901,7 @@ function renderCloudSettings() {
   if (!root) return;
   const settings = cloud.getCloudConfig();
   if (cloudUser) {
-    root.innerHTML = `<p>Signed in as <b>${esc(cloudUser.email || 'your account')}</b>.</p>
+    root.innerHTML = `<div class="profile"><span class="avatar">${esc((cloudUser.email || 'A')[0].toUpperCase())}</span><div><b>${esc(cloudUser.email || 'your account')}</b><small>Signed in</small></div></div>
       <p class="muted cloud-sync-status" id="cloud-sync-status">${esc(cloudStatus)}</p>
       <div class="row">
         <button class="btn" type="button" id="cloud-check">Sync now</button>
@@ -1899,10 +2002,13 @@ function showWelcome() {
   const el = document.createElement('div');
   el.className = 'welcome';
   el.innerHTML = `<div class="welcome-card">
-    <img src="icon.svg" alt="" class="welcome-logo">
-    <h1>Border Planner</h1>
-    <p class="welcome-lead">Plan your garden and keep it with you on every device.</p>
-    <form id="welcome-form" novalidate>
+    <div class="welcome-hero" aria-hidden="true"><svg viewBox="0 0 320 190" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="wg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#dde9d5"/><stop offset="1" stop-color="#f1efe2"/></linearGradient></defs><rect width="320" height="190" fill="url(#wg)"/><circle cx="70" cy="110" r="30" fill="#d4647a" opacity=".85"/><circle cx="150" cy="82" r="42" fill="#e3a93b" opacity=".9"/><circle cx="240" cy="108" r="28" fill="#9a7bc4" opacity=".85"/><circle cx="270" cy="62" r="20" fill="#d4647a" opacity=".8"/><circle cx="150" cy="82" r="14" fill="#fff"/><ellipse cx="160" cy="215" rx="230" ry="62" fill="#2f5d3a"/></svg></div>
+    <h1>Plan your garden, one border at a time.</h1>
+    <p class="welcome-lead">Draw your flower beds, choose what grows where, and see it all on a map of your garden.</p>
+    <button class="btn" type="button" id="welcome-skip">Start planning →</button>
+    <p class="welcome-note">Optional: create an account to back up and sync</p>
+    <button class="welcome-skip" type="button" id="welcome-account">Create account or sign in</button>
+    <form id="welcome-form" novalidate hidden>
       <label for="cloud-email">Email</label>
       <input id="cloud-email" type="email" autocomplete="email" inputmode="email">
       <label for="cloud-password">Password</label>
@@ -1911,8 +2017,7 @@ function showWelcome() {
       <button class="btn" type="submit" id="welcome-create">Create account</button>
       <button class="btn alt" type="button" id="welcome-signin">Sign in</button>
     </form>
-    <button class="welcome-skip" type="button" id="welcome-skip">Continue without an account</button>
-    <p class="welcome-note">Your data stays on this device until you choose to sync it. Nothing is overwritten without asking.</p>
+    <p class="welcome-note small">Your data stays on this device until you choose to sync it. Nothing is overwritten without asking.</p>
   </div>`;
   document.body.append(el);
   const finish = goToAccount => {
@@ -1930,6 +2035,7 @@ function showWelcome() {
   el.querySelector('#welcome-form').onsubmit = e => { e.preventDefault(); run('sign-up'); };
   el.querySelector('#welcome-signin').onclick = () => run('sign-in');
   el.querySelector('#welcome-skip').onclick = () => finish(false);
+  el.querySelector('#welcome-account').onclick = e => { el.querySelector('#welcome-form').hidden = false; e.currentTarget.hidden = true; el.querySelector('#cloud-email').focus(); };
 }
 
 function showSettings() {
