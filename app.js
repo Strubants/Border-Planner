@@ -219,22 +219,50 @@ function notify(message) {
 }
 
 // ---------- border list ----------
+function borderThumb(b) {
+  if (b.points.length < 3) return '<svg viewBox="0 0 80 64" aria-hidden="true"><path d="M14 44 L30 12 L62 18 L68 46 Z" fill="none" stroke="#9aa89a" stroke-width="2" stroke-dasharray="4 4"/></svg>';
+  const bb = bbox(b.points), w = Math.max(bb.maxX - bb.minX, 1), h = Math.max(bb.maxY - bb.minY, 1), sc = Math.min(68 / w, 52 / h);
+  const pt = q => `${((q.x - bb.minX) * sc + (80 - w * sc) / 2).toFixed(1)},${((q.y - bb.minY) * sc + (64 - h * sc) / 2).toFixed(1)}`;
+  const zones = b.zones.filter(z => z.points?.length >= 3).map(z => `<polygon points="${z.points.map(pt).join(' ')}" fill="${esc(z.plants?.[0] ? (data.plants.find(p => p.id === z.plants[0].plantId)?.color || '#8fb06a') : '#8fb06a')}" fill-opacity=".55"/>`).join('');
+  return `<svg viewBox="0 0 80 64" aria-hidden="true"><polygon points="${b.points.map(pt).join(' ')}" fill="#dce8d1" stroke="#2f5d3a" stroke-width="2" stroke-linejoin="round"/>${zones}</svg>`;
+}
+
 function showList() {
   setNav('list');
-  setHeader('My borders', { actions: [{ label: '+ New', onClick: newBorderDialog }] });
-  main.innerHTML = '<div class="pad" id="items"></div>';
+  setHeader('Borders', { actions: [{ label: '+ New', onClick: newBorderDialog }] });
+  main.innerHTML = '<div class="pad page" id="items"></div>';
   const items = $('items');
   if (!data.borders.length) {
-    items.innerHTML = '<p class="muted">No borders yet. Tap “+ New” to add your first border.</p>';
+    items.innerHTML = `<div class="empty-state">
+        <div class="empty-icon">🌱</div>
+        <h2>Start with your first border</h2>
+        <p class="muted">Draw the outline of a bed on a large canvas. You can add plants after.</p>
+        <button class="btn" type="button" id="empty-new">+ New border</button>
+      </div>
+      <div class="howto"><h3>How it works</h3>
+        <div><span>1</span><div><b>Draw an outline</b><small>Trace the shape of your bed</small></div></div>
+        <div><span>2</span><div><b>Add planting zones</b><small>Pick plants, quantities and dates</small></div></div>
+        <div><span>3</span><div><b>Place on your garden map</b><small>See every border in context</small></div></div>
+      </div>`;
+    $('empty-new').onclick = newBorderDialog;
     return;
   }
+  const total = data.borders.reduce((n, b) => n + b.zones.reduce((a, z) => a + z.plants.reduce((s, e) => s + (e.count || 0), 0), 0), 0);
+  const head = document.createElement('div');
+  head.className = 'page-head';
+  head.innerHTML = `<p class="muted">${data.borders.length} border${data.borders.length === 1 ? '' : 's'}${total ? ` · ${total} plants` : ''}</p><button class="btn" type="button" id="list-new">+ New border</button>`;
+  items.append(head);
+  head.querySelector('#list-new').onclick = newBorderDialog;
+  const grid = document.createElement('div');
+  grid.className = 'card-grid';
+  items.append(grid);
   for (const b of data.borders) {
     const plants = b.zones.reduce((n, z) => n + z.plants.reduce((s, e) => s + (e.count || 0), 0), 0);
     const card = document.createElement('div');
-    card.className = 'card click';
-    card.innerHTML = `<b>${esc(b.name)}</b><div class="muted">${b.points.length ? m2(polygonArea(b.points) / 100) + ' m² · ' : ''}${b.zones.length} zones${plants ? ` · ${plants} planted` : ''}</div>`;
+    card.className = 'card click border-card';
+    card.innerHTML = `<div class="thumb">${borderThumb(b)}</div><div class="border-info"><b>${esc(b.name)}</b><div class="muted">${b.points.length ? m2(polygonArea(b.points) / 100) + ' m² · ' : ''}${b.zones.length} zone${b.zones.length === 1 ? '' : 's'}${plants ? ` · ${plants} planted` : ''}</div></div><span class="chev" aria-hidden="true">›</span>`;
     card.onclick = () => openEditor(b.id);
-    items.append(card);
+    grid.append(card);
   }
 }
 
@@ -1410,8 +1438,8 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
     ${plant ? '<p class="muted">Changes apply to every zone that uses this plant.</p>' : ''}
     <label>Name</label>
     <div class="row"><input type="text" id="pl-name" class="grow" value="${esc(p.name)}" placeholder="e.g. Tulip ‘Queen of Night’">
-    <button class="btn alt" type="button" id="pl-autofill">Autofill</button></div>
-    <p class="muted" id="pl-autofill-msg" hidden></p>
+    <button class="btn alt" type="button" id="pl-autofill">✨ Autofill with AI</button></div>
+    <p class="muted autofill-msg" id="pl-autofill-msg" hidden></p>
     <label>Type (required)</label><select id="pl-type"><option value="">Choose a type…</option>${PLANT_TYPES.map(([k, l]) => `<option value="${k}"${p.type === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
     <div class="row"><div class="grow"><label>Blooms from</label><select id="pl-from">${monthOptions(p.bloomFrom)}</select></div>
     <div class="grow"><label>until</label><select id="pl-to">${monthOptions(p.bloomTo)}</select></div>
@@ -1515,22 +1543,30 @@ function calendarDialog(borders) {
 function showPlants() {
   setNav('plants');
   setHeader('Plants', { actions: [
-    { label: 'Colours', onClick: () => calendarDialog(data.borders) },
+    { label: 'Bloom calendar', onClick: () => calendarDialog(data.borders) },
     { label: '+ Add', onClick: () => plantDialog(null, showPlants) },
   ] });
-  main.innerHTML = '<div class="pad"><input type="text" id="q" placeholder="Search plants…"><div id="res" style="margin-top:10px"></div></div>';
+  main.innerHTML = `<div class="pad page"><input type="text" id="q" class="search" placeholder="Search ${data.plants.length || ''} plants…"><div class="type-filter chips" id="pl-types"></div><div id="res" class="card-grid" style="margin-top:12px"></div></div>`;
+  let typeSel = '';
+  const chipBox = $('pl-types');
+  for (const [k, l] of [['', 'All'], ...PLANT_TYPES]) {
+    const c = document.createElement('button');
+    c.type = 'button'; c.className = 'type-chip' + (k === typeSel ? ' on' : ''); c.textContent = l;
+    c.onclick = () => { typeSel = k; chipBox.querySelectorAll('.type-chip').forEach(x => x.classList.toggle('on', x === c)); draw(); };
+    chipBox.append(c);
+  }
   const draw = () => {
     const q = $('q').value.trim().toLowerCase();
-    const rows = data.plants.filter(p => !q || p.name.toLowerCase().includes(q)).sort(byName);
-    $('res').innerHTML = rows.length ? '' : `<p class="muted">${data.plants.length ? 'No plants found.' : 'No plants yet. Tap “+ Add” to add your first plant.'}</p>`;
+    const rows = data.plants.filter(p => (!q || p.name.toLowerCase().includes(q)) && (!typeSel || p.type === typeSel)).sort(byName);
+    $('res').innerHTML = rows.length ? '' : `<p class="muted">${data.plants.length ? 'No plants found.' : 'No plants yet. Tap “+ Add” to add your first plant, or use Autofill to fill in details with AI.'}</p>`;
     for (const p of rows) {
       const places = data.borders.flatMap(b => b.zones.flatMap(z => z.plants.filter(e => e.plantId === p.id)
         .map(e => `${b.name} – ${z.name || 'Unnamed zone'}${e.planted ? ' (planted ' + e.planted + ')' : ''}`)));
       const c = document.createElement('div');
-      c.className = 'card click';
-      c.innerHTML = `<span class="dot" style="background:${esc(p.color)}"></span><b>${esc(p.name)}</b>
+      c.className = 'card click plant-card';
+      c.innerHTML = `<span class="swatch" style="background:${esc(p.color)}"></span><div class="plant-info"><b>${esc(p.name)}</b>
         <div class="muted">${esc(plantSummary(p))}</div>
-        <div class="muted" style="margin-top:4px">${places.length ? 'Planted in:<br>' + places.map(esc).join('<br>') : 'Not planted yet'}</div>`;
+        <div class="muted" style="margin-top:4px">${places.length ? 'Planted in:<br>' + places.map(esc).join('<br>') : 'Not planted yet'}</div></div>`;
       c.onclick = () => plantDialog(p, showPlants, null, true);
       $('res').append(c);
     }

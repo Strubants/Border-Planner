@@ -286,3 +286,126 @@ dialog h2 { margin: 0 0 8px; font-size: 1.15rem; }
 .type-filter.inline { position: static; justify-content: flex-end; }
 .type-chip { padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.94); color: #1d2a1f; font-size: .78rem; box-shadow: 0 1px 6px rgba(0,0,0,.2); }
 .type-chip.on { background: #2f6b3a; color: #fff; border-color: #2f6b3a; }
+
+/* ====== Redesign: garden look (tokens, type, navigation, cards, dialogs) ====== */
+:root { --green: #2f5d3a; --green-dark: #254b2f; --light: #e3edde; --soft: #e3edde; --line: #e2ddcf; --bg: #f7f4ec; --surface: #fff; --ink: #1f2a22; --muted: #5b675e; --danger: #b4432f; --radius: 16px; --font-head: 'Fraunces', Georgia, serif; --font-body: 'DM Sans', system-ui, sans-serif; }
+html, body { background: var(--bg); color: var(--ink); font-family: var(--font-body); }
+button, input, select, textarea { font-family: inherit; }
+:focus-visible { outline: 3px solid rgba(47,93,58,.45); outline-offset: 2px; }
+
+/* header */
+header { background: var(--bg); color: var(--ink); min-height: 64px; padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top)); }
+header h1 { font-family: var(--font-head); font-weight: 600; font-size: 1.55rem; }
+header button { background: var(--surface); color: var(--green); border: 1px solid var(--line); border-radius: 22px; height: 44px; min-width: 44px; padding: 0 16px; font-weight: 600; }
+header #actions button:last-child:not(:only-child), header #actions button:only-child { background: var(--green); color: #fff; border-color: var(--green); }
+header #back { padding: 0; width: 44px; font-size: 1.2rem; }
+header #gear { background: var(--surface); border: 1px solid var(--line); }
+header #gear.on { background: var(--soft); }
+
+/* bottom navigation */
+nav { background: var(--surface); border-top: 1px solid var(--line); padding: 8px 12px max(14px, env(safe-area-inset-bottom)); gap: 4px; }
+nav button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0; font-size: .75rem; font-weight: 500; color: var(--muted); box-shadow: none !important; }
+nav button .ni { display: grid; place-items: center; width: 56px; height: 30px; border-radius: 15px; }
+nav button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+nav button.on { color: var(--green); font-weight: 700; }
+nav button.on .ni { background: var(--soft); }
+
+/* buttons, cards, forms */
+.btn { background: var(--green); border-radius: 24px; padding: 12px 20px; min-height: 44px; font-weight: 600; }
+.btn:hover { background: var(--green-dark); }
+.btn.alt { background: var(--surface); color: var(--green); border: 1px solid var(--line); }
+.btn.alt:hover { background: var(--soft); }
+.btn.danger { background: var(--danger); color: #fff; }
+.card { border-radius: var(--radius); border-color: var(--line); padding: 14px; }
+.card.click { transition: box-shadow .15s, border-color .15s; }
+.card.click:hover { border-color: #c9c3ad; box-shadow: 0 2px 10px rgba(31,42,34,.08); }
+.muted { color: var(--muted); }
+label { font-size: .82rem; font-weight: 600; color: var(--muted); margin: 12px 0 4px; }
+input[type=text], input[type=number], input[type=date], input[type=email], input[type=password], select, textarea { padding: 11px 14px; min-height: 46px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+input[type=text]:focus, input[type=number]:focus, input[type=date]:focus, select:focus, textarea:focus { outline: 2px solid var(--green); border-color: var(--green); }
+input[type=color] { width: 52px; height: 46px; border-radius: 14px; border: 1px solid var(--line); }
+.page { width: min(100%, 1100px); margin: 0 auto; padding: 8px 20px 24px; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.page-head p { margin: 0; font-size: .95rem; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.card-grid .card { margin: 0; }
+input.search { border-radius: 24px; padding-left: 18px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.type-chip { padding: 8px 14px; min-height: 36px; font-size: .85rem; font-weight: 600; box-shadow: none; border-color: var(--line); background: var(--surface); }
+.type-chip.on { background: var(--green); border-color: var(--green); }
+
+/* borders list */
+.border-card { display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 10px; }
+.border-card .thumb { flex: none; width: 76px; height: 76px; border-radius: 14px; background: #ede9da; display: grid; place-items: center; }
+.border-card .thumb svg { width: 64px; height: 52px; }
+.border-info { flex: 1; min-width: 0; }
+.border-info b { font-size: 1.05rem; }
+.border-card .chev { color: var(--muted); font-size: 1.6rem; }
+.empty-state { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 32px 24px; text-align: center; background: var(--surface); border: 1.5px dashed #cfc9b5; border-radius: 24px; }
+.empty-state h2 { margin: 0; font-family: var(--font-head); font-size: 1.4rem; font-weight: 600; }
+.empty-state p { margin: 0; font-size: .95rem; }
+.empty-icon { display: grid; place-items: center; width: 72px; height: 72px; border-radius: 50%; background: var(--soft); font-size: 2rem; }
+.howto { margin-top: 24px; display: grid; gap: 14px; }
+.howto h3 { margin: 0; font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.howto > div { display: flex; align-items: center; gap: 14px; }
+.howto > div > span { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 12px; background: var(--soft); color: var(--green); font-weight: 700; }
+.howto small { display: block; color: var(--muted); }
+
+/* plants */
+.plant-card { display: flex; align-items: flex-start; gap: 12px; }
+.plant-card .swatch { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(0,0,0,.12); margin-top: 2px; }
+.plant-info { flex: 1; min-width: 0; }
+.autofill-msg { margin: 6px 0 0; }
+#pl-autofill { white-space: nowrap; }
+.autofilled { background: #fff6d3 !important; outline: 2px solid #e0c25a; }
+.cal .m { border-radius: 14px; background: var(--surface); }
+
+/* dialogs: bottom sheet on phones */
+dialog { border-radius: 24px; background: var(--bg); color: var(--ink); padding: 20px; box-shadow: 0 20px 60px rgba(31,42,34,.3); }
+dialog::backdrop { background: rgba(31,42,34,.55); }
+dialog h2 { font-family: var(--font-head); font-weight: 600; font-size: 1.45rem; }
+.dlg-btns .btn { flex: 1 1 auto; }
+@media (max-width: 600px) {
+  dialog { margin: auto 0 0; width: 100vw; max-width: none; border-radius: 28px 28px 0 0; max-height: 92dvh; padding: 20px 20px max(20px, env(safe-area-inset-bottom)); }
+}
+
+/* editor: mode switch and tool groups */
+#stage { background: #ede9da; }
+.toolbar { background: var(--surface); border-top: 1px solid var(--line); }
+.tool-modes { background: #ece8da; border-radius: 28px; margin: 10px 12px; padding: 4px; }
+.tool-modes button { border-radius: 24px; padding: 12px 6px; font-weight: 600; }
+.tool-modes button.on { background: var(--green); color: #fff; box-shadow: none; }
+.tool-label { color: var(--muted); }
+.tool-btns { background: var(--bg); border-radius: 16px; }
+.tool-actions button.on { background: var(--soft); box-shadow: inset 0 0 0 1.5px var(--green); }
+.tool-actions button.primary, .gm-btn.on, .gm-btn.primary, #sat-toggle.on, #label-toggle.on, .garden-view-toggle.on { background: var(--green); border-color: var(--green); color: #fff; }
+#stage-top #hint { background: var(--ink); color: #fff; border-radius: 14px; padding: 9px 14px; }
+#sat-toggle, #label-toggle, .garden-view-toggle { border-color: var(--line); }
+.garden-map-wrap, .garden-card { border-radius: var(--radius); }
+.garden-sheet { border-radius: 22px; background: var(--surface); }
+.v3-bar { background: var(--green); }
+
+/* welcome + account */
+.welcome { background: linear-gradient(165deg, #dfeadb 0%, #f1efe2 60%, #f7f4ec 100%); }
+.welcome-card { background: var(--surface); border-radius: 28px; box-shadow: 0 18px 50px rgba(31,42,34,.15); border: 1px solid var(--line); }
+.welcome-card h1 { font-family: var(--font-head); font-weight: 600; }
+.welcome-card input { border-radius: 14px; }
+.welcome-skip { color: var(--green); font-weight: 600; }
+.settings-page .card { padding: 16px; }
+.settings-page h2 { font-family: var(--font-head); font-weight: 600; font-size: 1.25rem; }
+
+/* desktop: sidebar navigation */
+@media (min-width: 900px) and (pointer: fine) {
+  body { display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100dvh; }
+  body:has(nav.hidden) { grid-template-columns: minmax(0, 1fr); }
+  body > header { grid-column: 2; grid-row: 1; padding: 22px 40px 6px; }
+  body:has(nav.hidden) > header { grid-column: 1; }
+  body > #main { grid-column: 2; grid-row: 2; }
+  body:has(nav.hidden) > #main { grid-column: 1; }
+  nav { grid-column: 1; grid-row: 1 / 3; flex-direction: column; justify-content: flex-start; gap: 6px; padding: 24px 16px; border-top: 0; border-right: 1px solid var(--line); }
+  nav::before { content: 'Border Planner'; font-family: var(--font-head); font-weight: 600; font-size: 1.3rem; color: var(--green); padding: 0 12px 20px; }
+  nav button { flex: none; flex-direction: row; gap: 12px; width: 100%; height: 46px; padding: 0 14px; font-size: .95rem; border-radius: 14px; }
+  nav button .ni { width: 24px; height: 24px; background: none !important; }
+  nav button.on { background: var(--soft); }
+  .tool-modes { max-width: 460px; }
+}
