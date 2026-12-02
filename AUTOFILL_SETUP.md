@@ -27,3 +27,5 @@ Alternatively, with the Supabase CLI: `supabase functions deploy plant-autofill`
 ## 4. Use it
 
 Sign in on the Account tab, open **Plants → + Add**, type a name and tap **Autofill**. AI-filled fields are highlighted so you can check them before saving.
+
+The function returns both bloom and foliage month ranges. Redeploy it after updating the app; cached results without foliage months are refreshed automatically. Plant fields are stored in the existing `user_data.data` JSONB column, so no database schema migration is required.

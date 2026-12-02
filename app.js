@@ -1,5 +1,6 @@
-import { dist, polygonArea, centroid, pointInPolygon, bbox, setEdgeLength, closestOnPolygon, distToPolygon, polygonsOverlap, insideOrOn } from './geometry.js';
-import { loadData, saveData, uid } from './store.js';
+import { dist, polygonArea, centroid, pointInPolygon, bbox, closestOnPolygon, distToPolygon, polygonsOverlap, insideOrOn } from './geometry.js';
+import { createLabelLayout, labelFitsZone } from './label-layout.js';
+import { loadData, saveData, saveRecovery, loadRecoveries, emptyData, uid } from './store.js';
 import { PLANT_TYPES, loadTypeFilter, zoneEntries, zoneVisible, mountTypeFilter } from './plant-types.js';
 import { mountGardenMap, orthoTiles } from './garden-map.js';
 import * as cloud from './cloud-sync.js';
@@ -31,13 +32,13 @@ function updateCloudStatus(message) {
 }
 
 function queueCloudSave() {
-  if (!cloudUser || cloudConflict || cloud.getLinkedAccount()?.userId !== cloudUser.id) return;
+  if (!cloudUser || cloudConflict || reconciling || cloud.getLinkedAccount()?.userId !== cloudUser.id) return;
   clearTimeout(cloudSaveTimer);
   cloudSaveTimer = setTimeout(syncLocalData, 900);
 }
 
 async function syncLocalData() {
-  if (!cloudUser || cloudConflict || cloud.getLinkedAccount()?.userId !== cloudUser.id) return;
+  if (!cloudUser || cloudConflict || reconciling || cloud.getLinkedAccount()?.userId !== cloudUser.id) return;
   if (cloudSaveInProgress) {
     cloudSaveQueued = true;
     return;
@@ -49,13 +50,13 @@ async function syncLocalData() {
     const saved = await cloud.saveUserData(snapshot, cloudRevision, token);
     if (!saved) {
       cloudConflict = true;
-      cloudChoice = { remote: await cloud.getUserData(cloudUser.id, token), linked: true };
-      updateCloudStatus('Another device has newer cloud data. Choose which copy to keep below.');
+      updateCloudStatus('Another device has newer cloud data. Preserving local changes before loading it…');
       return;
     }
     cloudRevision = saved.revision;
     cloud.linkAccount(cloudUser.id, cloudRevision);
-    cloud.clearAccountDirty(cloudUser.id);
+    if (canonicalJSON(data) === canonicalJSON(snapshot)) cloud.clearAccountDirty(cloudUser.id);
+    else { cloud.markAccountDirty(cloudUser.id); cloudSaveQueued = true; }
     updateCloudStatus(`Synced just now · revision ${cloudRevision}`);
   } catch (error) {
     updateCloudStatus(`Saved on this device. Cloud sync failed: ${error.message}`);
@@ -65,13 +66,19 @@ async function syncLocalData() {
       cloudSaveQueued = false;
       queueCloudSave();
     }
+    if (cloudConflict) inspectCloudAccount();
   }
 }
 
 let savePending = false;
+let dataGeneration = 0;
 let currentNav = null;
+let currentEditorId = null;
+let borderPlantListOpen = false;
 
 function save() {
+  dataGeneration++;
+  const generation = dataGeneration;
   clearTimeout(saveTimer);
   savePending = true;
   if (cloudUser && cloud.getLinkedAccount()?.userId === cloudUser.id) cloud.markAccountDirty(cloudUser.id);
@@ -82,7 +89,10 @@ function save() {
     } catch (error) {
       notify('Saving failed: ' + error.message);
     } finally {
-      savePending = false;
+      if (generation === dataGeneration) {
+        savePending = false;
+        if (cloudConflict && !cloudChoice && ['list', 'plants', 'settings'].includes(currentNav)) inspectCloudAccount();
+      }
     }
   }, 200);
 }
@@ -91,6 +101,7 @@ const byName = (a, b) => a.name.localeCompare(b.name);
 const FALLBACK_PLANT = { name: '(deleted plant)', color: '#9aa39a', bloomFrom: 0, bloomTo: 0, water: '', sun: '', notes: '' };
 // Combines a planting (zone entry) with its library plant data.
 const rp = e => ({ ...(data.plants.find(p => p.id === e.plantId) ?? FALLBACK_PLANT), ...e });
+const zonePlantNames = entries => entries.map(e => `${rp(e).name}${e.count ? ' ×' + e.count : ''}`).join(' · ');
 
 // Upgrades data saved before the plant library existed: every distinct plant name becomes a library plant.
 function migrate(d) {
@@ -166,6 +177,10 @@ function setHeader(title, { back, actions = [] } = {}) {
 
 function setNav(active) {
   currentNav = active;
+  if (active) { currentEditorId = null; borderPlantListOpen = false; }
+  if (cloudUser && cloudConflict && !cloudChoice && !savePending && ['list', 'plants', 'settings'].includes(active)) {
+    inspectCloudAccount({ silent: true });
+  }
   if (active !== 'garden') {
     gardenRequestCleanup?.();
     gardenRequestCleanup = null;
@@ -206,16 +221,21 @@ function enhance(d) {
     sel.addEventListener('change', draw);
     draw();
   });
-  const months = d.querySelector('#pl-months');
-  if (months) {
-    const from = d.querySelector('#pl-from'), to = d.querySelector('#pl-to');
+  for (const [prefix, description] of [['pl', 'blooms'], ['foliage', 'has foliage']]) {
+    const months = d.querySelector(`#${prefix}-months`);
+    if (!months) continue;
+    const from = d.querySelector(`#${prefix}-from`), to = d.querySelector(`#${prefix}-to`);
     let picking = false;
     const draw = () => {
       const f = +from.value, t = +to.value;
-      months.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', blooms({ bloomFrom: f, bloomTo: t }, i + 1)));
+      months.querySelectorAll('button').forEach((b, i) => {
+        const on = blooms({ bloomFrom: f, bloomTo: t }, i + 1);
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
       months.classList.toggle('autofilled', from.classList.contains('autofilled') || to.classList.contains('autofilled'));
-      const hint = d.querySelector('#pl-months-hint');
-      if (hint) hint.textContent = picking ? 'Now tap the last month it blooms.' : f && t ? `Blooms ${MONTHS[f - 1]} to ${MONTHS[t - 1]}. Tap a month to change it.` : 'Tap the first and last month it blooms.';
+      const hint = d.querySelector(`#${prefix}-months-hint`);
+      if (hint) hint.textContent = picking ? `Now tap the last month it ${description}.` : f && t ? `${MONTHS[f - 1]} to ${MONTHS[t - 1]}. Tap a month to change it.` : `Tap the first and last month it ${description}.`;
     };
     MONTHS.forEach((m, i) => {
       const b = document.createElement('button');
@@ -227,6 +247,13 @@ function enhance(d) {
       months.append(b);
     });
     from.addEventListener('change', draw); to.addEventListener('change', draw);
+    d.querySelector(`#${prefix}-months-clear`).onclick = () => {
+      picking = false;
+      from.value = to.value = '0';
+      from.classList.remove('autofilled'); to.classList.remove('autofilled');
+      from.dispatchEvent(new Event('change', { bubbles: true }));
+      to.dispatchEvent(new Event('change', { bubbles: true }));
+    };
     draw();
   }
   const sw = d.querySelector('#pl-swatches'), col = d.querySelector('#pl-color');
@@ -313,7 +340,7 @@ function showList() {
       <div class="howto"><h3>How it works</h3>
         <div><span>1</span><div><b>Draw an outline</b><small>Trace the shape of your bed</small></div></div>
         <div><span>2</span><div><b>Add planting zones</b><small>Pick plants, quantities and dates</small></div></div>
-        <div><span>3</span><div><b>Place on your garden map</b><small>See every border in context</small></div></div>
+        <div><span>3</span><div><b>View your garden map</b><small>See your borders in context</small></div></div>
       </div>`;
     $('empty-new').onclick = newBorderDialog;
     return;
@@ -326,14 +353,15 @@ function showList() {
   head.querySelector('#list-new').onclick = newBorderDialog;
   const pill = document.createElement('div');
   pill.className = 'sync-pill';
-  pill.innerHTML = `${ICONS.check}<span>${cloudUser ? 'Synced with your account' : 'All changes saved on this device'}</span>`;
+  pill.innerHTML = `${ICONS.layers}<span>${cloudUser ? 'Cloud sync · Check Account for status' : 'Local data · Sign in to sync'}</span>`;
   items.append(pill);
   const grid = document.createElement('div');
   grid.className = 'card-grid';
   items.append(grid);
   for (const b of data.borders) {
     const plants = b.zones.reduce((n, z) => n + z.plants.reduce((s, e) => s + (e.count || 0), 0), 0);
-    const card = document.createElement('div');
+    const card = document.createElement('button');
+    card.type = 'button';
     card.className = 'card click border-card';
     card.innerHTML = `<div class="thumb">${borderThumb(b)}</div><div class="border-info"><b>${esc(b.name)}</b><div class="muted">${b.points.length ? m2(polygonArea(b.points) / 100) + ' m² · ' : ''}${b.zones.length} zone${b.zones.length === 1 ? '' : 's'}${plants ? ` · ${plants} planted` : ''}</div></div><span class="chev" aria-hidden="true">›</span>`;
     card.onclick = () => openEditor(b.id);
@@ -629,6 +657,7 @@ function renderGardenResult(container, garden) {
     borders: data.borders,
     plants: data.plants,
     onChange: save,
+    confirmRemove: message => ask(message, 'Remove'),
     gardens: data.gardens,
     activeGardenId: garden.id,
     onSelectGarden: id => gardenActions?.select(id),
@@ -675,7 +704,6 @@ const ICONS = Object.fromEntries(Object.entries({
   tag: '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
-  paste: '<path d="M9 4h6v3H9z"/><path d="M9 5.5H7a2 2 0 00-2 2V19a2 2 0 002 2h10a2 2 0 002-2V7.5a2 2 0 00-2-2h-2"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
   toolbox: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M9 8V6a1 1 0 011-1h4a1 1 0 011 1v2M3 13h18M11 13v2h2v-2"/>',
 }).map(([k, v]) => [k, `<svg viewBox="0 0 24 24" aria-hidden="true">${v}</svg>`]));
@@ -692,26 +720,61 @@ function shapePoints(kind, c, w, h) {
   return Array.from({ length: 12 }, (_, i) => ({ x: c.x + hw * Math.cos(i / 12 * 2 * Math.PI), y: c.y + hh * Math.sin(i / 12 * 2 * Math.PI) }));
 }
 
-let zoneClipboard = null;
+const EDITOR_TIPS_KEY = 'borderplanner-editor-tips-hidden';
+
+function showBorderPlants(borderId) {
+  const border = data.borders.find(b => b.id === borderId);
+  if (!border) return showList();
+  setNav(null);
+  currentEditorId = borderId;
+  borderPlantListOpen = true;
+  setHeader(`${border.name} · Plant list`, { back: () => openEditor(borderId) });
+  main.innerHTML = `<div class="pad page"><h2>Plants in ${esc(border.name)}</h2>
+    <div id="border-list-filter" class="type-filter" aria-label="Show plant types"></div>
+    <div id="border-zone-list" class="card border-zone-list"></div></div>`;
+  const list = $('border-zone-list');
+  const filter = loadTypeFilter();
+  function draw() {
+    const zones = border.zones.filter(z => zoneVisible(z, data.plants, filter));
+    list.innerHTML = zones.length ? zones.map(z => {
+      const entries = zoneEntries(z, data.plants, filter).map(rp);
+      const dots = [...new Set(entries.map(e => e.color))].map(c => `<i style="background:${esc(c)}"></i>`).join('');
+      const plants = entries.length ? entries.map(e => `${esc(e.name)}${e.count ? ' ×' + e.count : ''}`).join(' · ') : 'No plants yet';
+      const index = border.zones.indexOf(z) + 1;
+      return `<button type="button" class="lg-row" data-z="${esc(z.id)}"><span class="lg-num">${index}</span><span class="lg-main"><b>Zone ${index}</b><small>${plants}</small></span><span class="lg-dots">${dots}</span></button>`;
+    }).join('') : '<p class="muted">No zones to show. Use Add plants in the drawing to mark where things grow.</p>';
+    list.querySelectorAll('.lg-row').forEach(button => {
+      button.onclick = () => {
+        const zone = border.zones.find(z => z.id === button.dataset.z);
+        if (zone) zoneDialog(border, zone, draw, false);
+      };
+    });
+  }
+  mountTypeFilter($('border-list-filter'), filter, draw);
+  draw();
+}
 
 function openEditor(borderId) {
   const border = data.borders.find(b => b.id === borderId);
   if (!border) return showList();
   setNav(null);
+  currentEditorId = borderId;
+  borderPlantListOpen = false;
+  let zoneClipboard = null;
+  const tipsHidden = localStorage.getItem(EDITOR_TIPS_KEY) === '1';
   setHeader(border.name, {
     back: showList,
     actions: [{ label: '⋮', onClick: () => borderMenu(border) }],
   });
   main.innerHTML = `
     <div id="modes" class="mode-bar"></div>
-    <div id="stage"><svg id="sat"></svg><svg id="svg"></svg><div id="stage-top"><div id="hint" role="status"></div><div id="type-filter" class="type-filter" aria-label="Show plant types"></div></div>
+    <div id="stage"><svg id="sat"></svg><svg id="svg"></svg><div id="stage-top"><div class="editor-hint"${tipsHidden ? ' hidden' : ''}><div id="hint" role="status"></div><button type="button" id="hint-close" aria-label="Close tips">×</button></div><button type="button" id="hint-show" aria-label="Toggle tips" title="Toggle tips" aria-expanded="${!tipsHidden}">?</button><div id="type-filter" class="type-filter" aria-label="Show plant types"></div></div>
       <div id="point-pop" hidden></div>
-      <div id="legend" hidden></div>
-      <button type="button" id="legend-toggle" aria-pressed="false">${ICONS.list}<span>Zones</span></button>
+      <button type="button" id="add-plants" aria-label="Add plants" title="Add plants">${ICONS.plus}<span>Add plants</span></button>
       <button type="button" id="label-toggle" aria-pressed="true">${ICONS.tag}<span>Labels</span></button>
       <button type="button" id="sat-toggle" aria-pressed="false">${ICONS.layers}<span>Satellite</span></button><div id="sat-note"></div></div>
     <div class="toolbar" id="tools"></div>`;
-  const svg = $('svg'), hint = $('hint'), tools = $('tools'), satSvg = $('sat'), satToggle = $('sat-toggle'), labelToggle = $('label-toggle'), typeFilterEl = $('type-filter'), stage = $('stage'), pointPop = $('point-pop'), legendEl = $('legend'), legendToggle = $('legend-toggle');
+  const svg = $('svg'), hint = $('hint'), tools = $('tools'), satSvg = $('sat'), satToggle = $('sat-toggle'), labelToggle = $('label-toggle'), typeFilterEl = $('type-filter'), stage = $('stage'), pointPop = $('point-pop');
 
   const st = {
     mode: border.points.length ? 'view' : 'drawBorder', // view | edit | drawBorder | drawZone
@@ -722,7 +785,6 @@ function openEditor(borderId) {
     pendingPaste: false,
     typeFilter: loadTypeFilter(),
     showLabels: localStorage.getItem('showZoneLabels') !== '0',
-    legendOpen: window.innerWidth >= 900 && border.zones.length > 1,
     sel: { kind: 'border' },
     selVertex: -1,
     vb: { x: 0, y: 0, w: 500 },
@@ -733,6 +795,7 @@ function openEditor(borderId) {
   const selPts = () => st.sel.kind === 'zone' ? (border.zones.find(z => z.id === st.sel.id)?.points ?? border.points) : border.points;
   const rect = () => svg.getBoundingClientRect();
   const k = () => st.vb.w / rect().width;
+  let lastRect = null;
 
   function fit() {
     const r = rect();
@@ -742,6 +805,7 @@ function openEditor(borderId) {
     const pad = 1.2;
     const w = Math.max(bw * pad, (bh * pad * r.width) / r.height);
     st.vb = { w, x: (b.minX + b.maxX) / 2 - w / 2, y: (b.minY + b.maxY) / 2 - (w * r.height / r.width) / 2 };
+    lastRect = { width: r.width, height: r.height };
   }
 
   const world = e => {
@@ -766,7 +830,10 @@ function openEditor(borderId) {
   }
 
   // ----- satellite background (Flemish aerial imagery anchored to the garden address) -----
-  const gardenOf = () => data.gardens.find(x => x.id === data.activeGardenId) || data.gardens[0] || null;
+  const gardenOf = () => border.geo?.gardenId
+    ? data.gardens.find(x => x.id === border.geo.gardenId) ||
+      data.gardens.find(x => x.planning?.placements?.some(p => p.borderId === border.id)) || null
+    : data.gardens.find(x => x.id === data.activeGardenId) || data.gardens[0] || null;
   const boxCentre = () => {
     const b = bbox(border.points.length ? border.points : [{ x: 0, y: 0 }, { x: 500, y: 350 }]);
     return { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
@@ -787,6 +854,10 @@ function openEditor(borderId) {
     return border.geo = { gardenId: garden.id, rot: 0, x: pc[0] - 0.01 * c.x, y: pc[1] + 0.01 * c.y };
   };
   let geo = border.sat || border.geo ? resolveGeo() : null;
+  if (!border.points.length && !border.sat && !border.geo && gardenOf()) {
+    geo = resolveGeo();
+    if (geo) { border.sat = true; save(); }
+  }
   let satKey = '';
 
   // Keeps a border that is already placed in My Garden in the same spot when its outline changes.
@@ -841,40 +912,28 @@ function openEditor(borderId) {
   };
 
   satToggle.onclick = () => {
-    if (!border.sat) {
+    if (!(border.sat && geo)) {
       geo = resolveGeo();
-      if (!geo) { notify('Search your address in the My Garden tab first. The satellite image is placed using your garden address.'); return; }
+      if (!geo) {
+        notify(border.geo?.gardenId
+          ? 'The border’s saved garden is unavailable. Restore that garden or place this older border in an existing garden first.'
+          : 'Search your address in the My Garden tab first. The satellite image is placed using your garden address.');
+        return;
+      }
+      border.sat = true;
+    } else {
+      delete border.sat;
     }
-    border.sat = !border.sat;
-    if (!border.sat) delete border.sat;
     save(); update();
   };
-
-  function renderLegend() {
-    legendToggle.classList.toggle('on', st.legendOpen);
-    legendToggle.setAttribute('aria-pressed', String(st.legendOpen));
-    legendEl.hidden = !st.legendOpen;
-    if (!st.legendOpen) return;
-    const zs = border.zones.filter(zoneShown);
-    legendEl.innerHTML = `<div class="lg-head"><b>Zones in ${esc(border.name)}</b><button type="button" class="lg-close" aria-label="Close">${ICONS.x}</button></div>` + (zs.length ? zs.map(z => {
-      const entries = zoneEntries(z, data.plants, st.typeFilter).map(rp);
-      const dots = [...new Set(entries.map(e => e.color))].map(c => `<i style="background:${esc(c)}"></i>`).join('');
-      const plantsTxt = entries.length ? entries.map(e => `${esc(e.name)}${e.count ? ' ×' + e.count : ''}`).join(' · ') : 'No plants yet';
-      const idx = border.zones.indexOf(z) + 1;
-      return `<button type="button" class="lg-row${st.sel.kind === 'zone' && st.sel.id === z.id ? ' on' : ''}" data-z="${z.id}"><span class="lg-num">${idx}</span><span class="lg-main"><b>${esc(z.name || 'Zone ' + idx)}</b><small>${plantsTxt}</small></span><span class="lg-dots">${dots}</span></button>`;
-    }).join('') : '<p class="muted">No zones yet. Use Add plants to mark where things grow.</p>');
-    legendEl.querySelector('.lg-close').onclick = () => { st.legendOpen = false; renderLegend(); };
-    legendEl.querySelectorAll('.lg-row').forEach(b => { b.onclick = () => {
-      const z = border.zones.find(x => x.id === b.dataset.z);
-      if (!z) return;
-      if (st.mode === 'edit') { st.sel = { kind: 'zone', id: z.id }; st.selVertex = -1; update(); } else zoneDialog(border, z, update, false);
-    }; });
-  }
-  legendToggle.onclick = () => { st.legendOpen = !st.legendOpen; renderLegend(); };
 
   function render() {
     const r = rect(), kk = k();
     if (!r.width || !r.height) return;
+    if (lastRect && (lastRect.width !== r.width || lastRect.height !== r.height)) {
+      st.vb.y += st.vb.w * (lastRect.height / lastRect.width - r.height / r.width) / 2;
+    }
+    lastRect = { width: r.width, height: r.height };
     const { vb } = st;
     const vh = vb.w * r.height / r.width;
     svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vh}`);
@@ -882,6 +941,8 @@ function openEditor(borderId) {
     const satOn = !!(border.sat && geo);
     const px = n => n * kk;
     const poly = pts => pts.map(p => `${p.x},${p.y}`).join(' ');
+    const labels = createLabelLayout(svg, vb);
+    const zoneLabels = [];
     let s = '';
     const minor = vb.w < 600 ? 10 : vb.w < 2500 ? 50 : 100;
     if (!satOn) {
@@ -900,31 +961,15 @@ function openEditor(borderId) {
       const col = entries.map(rp).find(p => p.color)?.color ?? '#9aa39a';
       const zsel = st.mode === 'edit' && st.sel.kind === 'zone' && st.sel.id === z.id;
       s += `<polygon points="${poly(z.points)}" fill="${col}" fill-opacity=".55" stroke="${zsel ? '#d6730a' : col}" stroke-width="${px(zsel ? 3 : 2)}" stroke-linejoin="round"/>`;
-      const c = centroid(z.points);
       if (st.showLabels) {
-        const zb = bbox(z.points), wpx = (zb.maxX - zb.minX) / kk, hpx = (zb.maxY - zb.minY) / kk;
-        const num = border.zones.indexOf(z) + 1;
-        const full = z.name || (entries.length ? rp(entries[0]).name : '');
-        const more = !z.name && entries.length > 1 ? ` +${entries.length - 1}` : '';
-        const text = full.length > 16 ? full.slice(0, 15) + '…' : full;
-        const label = text + more;
-        const pw = label.length * 6.6 + 18;
-        if (label && wpx >= pw + 8 && hpx >= 30) {
-          s += `<g pointer-events="none"><rect x="${c.x - px(pw / 2)}" y="${c.y - px(11)}" width="${px(pw)}" height="${px(22)}" rx="${px(11)}" fill="#fff" fill-opacity=".94" stroke="${col}" stroke-width="${px(1.5)}"/><text x="${c.x}" y="${c.y}" font-size="${px(12)}" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="#1f2a22">${esc(label)}</text></g>`;
-        } else if (wpx >= 26 && hpx >= 26) {
-          s += `<g pointer-events="none"><circle cx="${c.x}" cy="${c.y}" r="${px(11)}" fill="#1f2a22" stroke="#fff" stroke-width="${px(1.5)}"/><text x="${c.x}" y="${c.y}" font-size="${px(12)}" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="#fff">${num}</text></g>`;
-        }
+        const label = zonePlantNames(entries);
+        if (label && labelFitsZone(z.points, 1 / kk)) zoneLabels.push({ center: centroid(z.points), label, col });
       }
     }
-    // edge lengths of the border
-    const bp = border.points;
-    if (bp.length >= 2 && st.mode !== 'drawBorder') {
-      for (let i = 0; i < bp.length; i++) {
-        const a = bp[i], b = bp[(i + 1) % bp.length];
-        if (bp.length === 2 && i === 1) break;
-        if (dist(a, b) / kk < 40) continue;
-        const el = dist(a, b) || 1, ox = -(b.y - a.y) / el * px(24), oy = (b.x - a.x) / el * px(24);
-        s += `<text x="${(a.x + b.x) / 2 + ox}" y="${(a.y + b.y) / 2 + oy}" dominant-baseline="central" font-size="${px(11)}" text-anchor="middle" fill="#3b4b36" stroke="#fff" stroke-width="${px(3)}" paint-order="stroke">${m2(dist(a, b))} m</text>`;
+    for (const { center: c, label, col } of zoneLabels) {
+      const pw = labels.width(label, 12, 600) + 18;
+      if (labels.place(c.x, c.y, pw, 22)) {
+        s += `<g class="editor-plant-label" pointer-events="none"><rect x="${c.x - px(pw / 2)}" y="${c.y - px(11)}" width="${px(pw)}" height="${px(22)}" rx="${px(11)}" fill="#fff" fill-opacity=".94" stroke="${col}" stroke-width="${px(1.5)}"/><text x="${c.x}" y="${c.y}" font-size="${px(12)}" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="#1f2a22">${esc(label)}</text></g>`;
       }
     }
     // draft
@@ -935,6 +980,11 @@ function openEditor(borderId) {
     // quick shape being placed
     if (st.mode === 'placeShape' && st.shape) {
       s += `<polygon points="${poly(st.shape.points)}" fill="#d6730a" fill-opacity=".3" stroke="#d6730a" stroke-width="${px(2.5)}" stroke-dasharray="${px(6)}" stroke-linejoin="round"/>`;
+      if (st.shape.kind === 'circle') {
+        st.shape.points.forEach((point, index) => {
+          s += `<circle data-shape-vertex="${index}" cx="${point.x}" cy="${point.y}" r="${px(6)}" fill="#fff" stroke="#d6730a" stroke-width="${px(2)}"/>`;
+        });
+      }
     }
     const holder = st.mode === 'placeShape' ? st.shape : st.mode === 'edit' ? selZone() : null;
     if (holder) {
@@ -997,6 +1047,7 @@ function openEditor(borderId) {
       b.title = label;
       b.setAttribute('aria-label', label);
       b.classList.toggle('on', !!on);
+      if (on !== undefined) b.setAttribute('aria-pressed', String(!!on));
       if (kind) b.classList.add(kind);
       if (text) b.classList.add('with-text');
       b.disabled = !!disabled;
@@ -1014,35 +1065,38 @@ function openEditor(borderId) {
       const cancel = goMode(st.shape.target === 'border' ? 'drawBorder' : 'drawZone');
       groups.push(
         ['Place shape', [btn('check', 'Place shape', { fn: confirmShape, kind: 'primary', text: true }), btn('x', 'Cancel', { fn: cancel, text: true })]],
-        ['Size', [btn('ruler', 'Type exact size', { fn: sizeDialog, text: true })]],
-        ['Rotate', [btn('rotL', 'Left 15°', { fn: () => rotateBy(-15), text: true }), btn('rotR', 'Right 15°', { fn: () => rotateBy(15), text: true })]],
       );
+      if (st.shape.kind !== 'circle') groups.push(['Size', [btn('ruler', 'Type exact size', { fn: sizeDialog, text: true })]]);
     } else if (drawing) {
       const first = !st.draft.length;
-      if (first) {
+      if (first && st.mode === 'drawZone') {
+        groups.push(['Zone shape', [
+          btn('pencil', 'Free draw', { on: !st.pendingShape && !st.pendingPaste, fn: () => { st.pendingShape = null; st.pendingPaste = false; update(); }, text: true }),
+          btn('oval', 'Circle', { on: st.pendingShape === 'circle', fn: () => startShape('circle'), text: true }),
+        ]]);
+      } else if (first) {
         const shapes = [btn('toolbox', 'Ready-made shapes', { on: st.shapesOpen, fn: () => { st.shapesOpen = !st.shapesOpen; renderTools(); }, text: true })];
         if (st.shapesOpen) shapes.push(
           btn('rect', 'Rectangle', { on: st.pendingShape === 'rect', fn: () => startShape('rect'), text: true }),
           btn('oval', 'Oval', { on: st.pendingShape === 'oval', fn: () => startShape('oval'), text: true }),
           btn('triangle', 'Triangle', { on: st.pendingShape === 'triangle', fn: () => startShape('triangle'), text: true }),
         );
-        if (st.mode === 'drawZone' && zoneClipboard) shapes.push(btn('paste', 'Paste copied zone', { on: st.pendingPaste, fn: startPaste, text: true }));
         groups.push(['Toolbox', shapes]);
       }
-      groups.push([st.mode === 'drawZone' ? 'New zone' : 'Border outline', [
-        btn('check', st.draft.length < 3 ? `Finish (${st.draft.length}/3 corners)` : 'Finish shape', { fn: finishDraft, disabled: st.draft.length < 3, kind: 'primary', text: true }),
-        btn('undo', 'Undo last corner', { fn: () => { st.draft.pop(); update(); }, disabled: !st.draft.length, text: true }),
-        ...(st.mode === 'drawZone' ? [btn('x', 'Cancel', { fn: goMode('view'), text: true })] : []),
-      ]]);
+      if (!(st.mode === 'drawZone' && st.pendingShape === 'circle')) {
+        groups.push([st.mode === 'drawZone' ? 'New zone' : 'Border outline', [
+          btn('check', st.draft.length < 3 ? `Finish (${st.draft.length}/3 corners)` : 'Finish shape', { fn: finishDraft, disabled: st.draft.length < 3, kind: 'primary', text: true }),
+          btn('undo', 'Undo last corner', { fn: () => { st.draft.pop(); update(); }, disabled: !st.draft.length, text: true }),
+          ...(st.mode === 'drawZone' ? [btn('x', 'Cancel', { fn: goMode('view'), text: true })] : []),
+        ]]);
+      }
     } else if (st.mode === 'edit') {
       const isZone = st.sel.kind === 'zone', zn = selZone();
       const items = [];
-      if (isZone) items.push(btn('details', 'Plants & details', { fn: () => zoneDialog(border, zn, update, false), text: true, kind: 'primary' }));
-      items.push(btn('ruler', 'Edge lengths', { fn: lengthsDialog, text: true }));
-      if (isZone) items.push(
-        btn('rotL', 'Rotate left', { fn: () => rotateBy(-15), text: true }),
-        btn('rotR', 'Rotate right', { fn: () => rotateBy(15), text: true }),
-        btn('copy', 'Copy zone', { fn: () => { zoneClipboard = JSON.parse(JSON.stringify(zn)); notify('Zone copied. Tap Add plants, then “Paste copied zone” in the toolbox.'); renderTools(); }, text: true }),
+      if (st.pendingPaste) {
+        groups.push(['Copy zone', [btn('x', 'Cancel copy', { fn: () => { st.pendingPaste = false; update(); }, text: true })]]);
+      } else if (isZone) items.push(
+        btn('copy', 'Copy zone', { fn: () => { zoneClipboard = JSON.parse(JSON.stringify(zn)); st.pendingPaste = true; st.selVertex = -1; notify('Tap where you want to paste the copied zone.'); update(); }, text: true }),
         btn('trash', 'Delete zone', {
           kind: 'danger', text: true,
           fn: async () => {
@@ -1053,7 +1107,7 @@ function openEditor(borderId) {
           },
         }),
       );
-      groups.push([isZone ? `Selected: ${zn.name || 'Zone ' + (border.zones.indexOf(zn) + 1)}` : 'Selected: border outline', items]);
+      if (items.length) groups.push([`Selected: zone ${border.zones.indexOf(zn) + 1}`, items]);
     }
     if (groups.length) {
       const row = document.createElement('div');
@@ -1075,13 +1129,27 @@ function openEditor(borderId) {
 
     const modes = document.createElement('div');
     modes.className = 'tool-modes';
-    const modeOn = m => st.mode === m || (m === 'drawZone' && st.mode === 'placeShape');
+    const modeOn = m => st.mode === m || (m === 'drawZone' && st.mode === 'placeShape' && st.shape?.target === 'zone');
     modes.append(
-      btn('eye', 'View', { on: modeOn('view'), fn: goMode('view'), disabled: !hasBorder, text: true }),
-      btn('pencil', 'Edit shapes', { on: modeOn('edit'), fn: goMode('edit'), disabled: !hasBorder, text: true }),
-      btn('plus', 'Add plants', { on: modeOn('drawZone'), fn: goMode('drawZone'), disabled: !hasBorder, text: true }),
+      btn('eye', 'Manage Border', { on: modeOn('view'), fn: goMode('view'), disabled: !hasBorder, text: true }),
+      btn('pencil', 'Move/Copy Plants', { on: modeOn('edit'), fn: goMode('edit'), disabled: !hasBorder, text: true }),
     );
-    $('modes').replaceChildren(modes);
+    const modeBar = $('modes');
+    modeBar.replaceChildren(modes);
+    if (st.mode === 'view') {
+      const views = document.createElement('div');
+      views.className = 'border-views';
+      views.append(
+        btn('eye', 'Drawing', { on: true, fn: () => {}, text: true }),
+        btn('list', 'Plant list', { on: false, fn: () => showBorderPlants(borderId), text: true }),
+      );
+      modeBar.append(views);
+    }
+    const addPlants = $('add-plants');
+    addPlants.disabled = !hasBorder || modeOn('drawZone');
+    addPlants.classList.toggle('on', modeOn('drawZone'));
+    addPlants.setAttribute('aria-pressed', String(modeOn('drawZone')));
+    addPlants.onclick = goMode('drawZone');
     const n = st.draft.length, drawTitle = st.mode === 'drawBorder' ? 'Draw the border' : 'Mark the planted area';
     const closeHelp = n < 3 ? `Tap ${3 - n} more to make a shape.` : 'Keep tapping corners, or tap the green first point (or Finish) to close it.';
     const H = {
@@ -1090,27 +1158,33 @@ function openEditor(borderId) {
         : st.sel.kind === 'zone' ? ['Editing a zone', 'Drag the zone to move it · drag a corner to reshape · tap a + to add a corner · square handles resize · round handle rotates.']
         : ['Editing the border', 'Drag a corner to move it · tap a + to add a corner · tap a corner to remove or lock it. Tap a zone to edit that instead.'],
       drawBorder: n ? [`${n} corner${n === 1 ? '' : 's'} placed`, closeHelp] : [drawTitle, 'Tap each corner of the bed in order, or pick a ready-made shape.'],
-      drawZone: n ? [`${n} corner${n === 1 ? '' : 's'} placed`, closeHelp] : [drawTitle, 'Tap each corner of the area, or pick a ready-made shape.'],
-      placeShape: ['Position the shape', 'Drag to move · square handles resize · round handle rotates. Press Place shape when it fits.'],
+      drawZone: n ? [`${n} corner${n === 1 ? '' : 's'} placed`, closeHelp] : [drawTitle, 'Drag to draw, tap corners, or choose Circle.'],
+      placeShape: ['Position the shape', st.shape?.kind === 'circle' ? 'Drag the points to reshape · square handles resize · round handle rotates.' : 'Drag to move · square handles resize · round handle rotates. Press Place shape when it fits.'],
     };
     const [ht, hx] = st.pendingPaste ? ['Tap the map', 'Tap where you want to paste the copied zone.'] : st.pendingShape ? ['Tap the map', 'Tap where you want to put the shape.'] : H[st.mode];
     hint.innerHTML = `<b>${esc(ht)}</b><span>${esc(hx)}</span>`;
   }
-
-  function startPaste() {
-    st.pendingPaste = !st.pendingPaste;
-    st.pendingShape = null;
-    st.shapesOpen = false;
-    update();
-  }
+  $('hint-close').onclick = () => {
+    $('hint-close').parentElement.hidden = true;
+    $('hint-show').setAttribute('aria-expanded', 'false');
+    localStorage.setItem(EDITOR_TIPS_KEY, '1');
+  };
+  $('hint-show').onclick = () => {
+    const panel = $('hint-close').parentElement;
+    panel.hidden = !panel.hidden;
+    $('hint-show').setAttribute('aria-expanded', String(!panel.hidden));
+    localStorage.setItem(EDITOR_TIPS_KEY, panel.hidden ? '1' : '0');
+  };
 
   function pasteZoneAt(c) {
     st.pendingPaste = false;
     const src = zoneClipboard, from = centroid(src.points), dx = c.x - from.x, dy = c.y - from.y;
-    const zone = { ...JSON.parse(JSON.stringify(src)), id: uid(), points: src.points.map(p => ({ x: p.x + dx, y: p.y + dy })) };
+    const zone = { ...JSON.parse(JSON.stringify(src)), id: uid(), points: src.points.map(p => ({ ...p, x: p.x + dx, y: p.y + dy })) };
     zone.plants = zone.plants.map(p => ({ ...p, id: uid() }));
     border.zones.push(zone);
-    st.mode = 'view'; save(); update();
+    st.sel = { kind: 'zone', id: zone.id };
+    st.selVertex = -1;
+    save(); update();
   }
 
   // Picking a shape only arms it; the shape is placed where the user taps next.
@@ -1133,6 +1207,7 @@ function openEditor(borderId) {
       w =  Math.min(Math.max((b.maxX - b.minX) * 0.3, 40), b.maxX - b.minX);
       h = Math.min(Math.max((b.maxY - b.minY) * 0.3, 40), b.maxY - b.minY);
     }
+    if (kind === 'circle') w = h = Math.min(w, h);
     st.shape = { kind, target: onBorder ? 'border' : 'zone', points: shapePoints(kind, c, w, h) };
     st.shapesOpen = false;
     st.mode = 'placeShape';
@@ -1171,16 +1246,6 @@ function openEditor(borderId) {
     });
   }
 
-  function rotateBy(deg) {
-    const h = st.mode === 'placeShape' ? st.shape : selZone();
-    if (!h) return;
-    const pts = rotatePoints(h.points, deg, centroid(h.points));
-    h.points = pts;
-    h.rot = (((h.rot || 0) + deg) % 360 + 360) % 360;
-    if (h !== st.shape) save();
-    update();
-  }
-
   function addZone(points, rot) {
     const zone = { id: uid(), name: '', light: '', water: '', points, plants: [] };
     if (rot) zone.rot = rot;
@@ -1189,7 +1254,7 @@ function openEditor(borderId) {
     zoneDialog(border, zone, update, true);
   }
 
-  function update() { keepPlacement(); renderTools(); render(); renderLegend(); }
+  function update() { keepPlacement(); renderTools(); render(); }
 
   function finishDraft() {
     if (st.draft.length < 3) return;
@@ -1215,31 +1280,6 @@ function openEditor(borderId) {
     if (st.selVertex >= 0 && pts.length > 3 && !pts[st.selVertex].fixed) { pts.splice(st.selVertex, 1); st.selVertex = -1; save(); update(); }
   }
 
-  function lengthsDialog() {
-    const pts = selPts();
-    const rows = pts.map((p, i) => {
-      const q = pts[(i + 1) % pts.length];
-      return `<div class="row"><span class="grow">Point ${i + 1} → ${(i + 1) % pts.length + 1}</span><input type="number" step="0.01" min="0.01" style="width:7em" data-i="${i}" value="${m2(dist(p, q))}"${p.fixed && q.fixed ? ' disabled' : ''}> m</div>`;
-    }).join('');
-    openDialog(`<h2>Edge lengths</h2>
-      <p class="muted">Changing a length moves a free point along that edge (locked points never move). Adjust edges in order for a precise shape.</p>${rows}
-      <div class="dlg-btns"><button class="btn alt" id="l-cancel">Cancel</button><button class="btn" id="l-ok">Apply</button></div>`,
-    d => {
-      d.querySelector('#l-cancel').onclick = closeDialog;
-      d.querySelector('#l-ok').onclick = () => {
-        d.querySelectorAll('input[data-i]').forEach(inp => {
-          const i = +inp.dataset.i, j = (i + 1) % pts.length;
-          const len = parseFloat(inp.value) * 100;
-          if (len > 0 && Math.abs(len - dist(pts[i], pts[j])) > 0.5) {
-            if (!pts[j].fixed) pts[j] = setEdgeLength(pts[i], pts[j], len);
-            else if (!pts[i].fixed) pts[i] = setEdgeLength(pts[j], pts[i], len);
-          }
-        });
-        save(); closeDialog(); update();
-      };
-    });
-  }
-
   // ----- pointer handling: pan, pinch, drag vertices, tap -----
   const ptrs = new Map();
   let g = null; // current single-pointer gesture
@@ -1251,6 +1291,7 @@ function openEditor(borderId) {
     svg.setPointerCapture(e.pointerId);
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 2) {
+      if (g?.type === 'freehand' && g.moved) { st.draft = []; update(); }
       const [a, b] = [...ptrs.values()];
       const mid = { clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 };
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), w: st.vb.w, anchor: world(mid) };
@@ -1259,8 +1300,25 @@ function openEditor(borderId) {
     }
     const pt = world(e);
     g = { type: 'pan', sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, t: Date.now(), pt };
+    if (st.pendingPaste) return;
+    if (st.mode === 'drawZone' && !st.draft.length && !st.pendingShape && !st.pendingPaste) {
+      g.type = 'freehand';
+      g.points = [pt];
+      return;
+    }
     const holder = st.mode === 'placeShape' ? st.shape : st.mode === 'edit' ? selZone() : null;
     if (holder) {
+      if (st.mode === 'placeShape' && holder.kind === 'circle') {
+        let nearest = -1, distance = 12;
+        holder.points.forEach((point, index) => {
+          const d = dpx(point, pt);
+          if (d < distance) { nearest = index; distance = d; }
+        });
+        if (nearest >= 0) {
+          Object.assign(g, { type: 'shape-vertex', holder, i: nearest, keep: true, backup: holder.points.map(p => ({ ...p })) });
+          return;
+        }
+      }
       const fr = shapeFrame(holder.points, holder.rot || 0);
       const rh = fr.rotHandle;
       if (dpx(rh, pt) < 18) {
@@ -1310,7 +1368,19 @@ function openEditor(borderId) {
     }
     if (!g) return;
     if (!g.moved && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 6) g.moved = true;
-    if (g.type === 'vertex') {
+    if (g.type === 'freehand') {
+      if (g.moved) {
+        const point = world(e);
+        if (dpx(g.points[g.points.length - 1], point) >= 4) {
+          g.points.push(point);
+          st.draft = [...g.points];
+          render();
+        }
+      }
+    } else if (g.type === 'shape-vertex') {
+      g.holder.points[g.i] = world(e);
+      render();
+    } else if (g.type === 'vertex') {
       let p = world(e);
       selPts()[g.i] = { x: p.x, y: p.y };
       render();
@@ -1355,6 +1425,19 @@ function openEditor(borderId) {
     if (ptrs.size > 0) { if (g) g.moved = true; return; }
     const done = g; g = null;
     if (!done) return;
+    if (done.type === 'freehand') {
+      if (e.type !== 'pointerup') { st.draft = []; update(); return; }
+      if (!done.moved) { onTap(done.pt); return; }
+      if (done.points.length < 3 || polygonArea(done.points) < k() * k()) {
+        st.draft = []; update(); notify('Draw an enclosed area for the plants.'); return;
+      }
+      addZone(done.points);
+      return;
+    }
+    if (done.type === 'shape-vertex') {
+      if (e.type !== 'pointerup') done.holder.points = done.backup;
+      update(); return;
+    }
     if (done.type === 'vertex' || done.type === 'scale' || (done.type === 'move' && done.moved) || (done.type === 'rotate' && done.moved)) {
       const zone = st.mode === 'edit' ? selZone() : null;
       if (zone && done.type === 'vertex') delete zone.rot;
@@ -1384,7 +1467,7 @@ function openEditor(borderId) {
 
   function onTap(pt) {
     if (st.mode === 'placeShape') return;
-    if (st.pendingPaste && st.mode === 'drawZone') return pasteZoneAt(pt);
+    if (st.pendingPaste && st.mode === 'edit') return pasteZoneAt(pt);
     if (st.pendingShape && (st.mode === 'drawBorder' || st.mode === 'drawZone')) return placeShapeAt(st.pendingShape, pt);
     if (st.mode === 'drawBorder' || st.mode === 'drawZone') {
       if (st.draft.length >= 3 && dpx(st.draft[0], pt) < 16) return finishDraft();
@@ -1403,6 +1486,7 @@ function openEditor(borderId) {
 
   new ResizeObserver(() => render()).observe(svg);
   requestAnimationFrame(() => { fit(); update(); });
+  document.fonts.ready.then(() => { if (svg.isConnected) render(); });
 }
 
 function borderMenu(border) {
@@ -1507,12 +1591,11 @@ function zoneDialog(border, zone, onClose, isNew) {
     note: el.querySelector('.p-note').value.trim(),
   }));
 
-  const meta = { name: zone.name, light: zone.light, water: zone.water };
+  const meta = { light: zone.light, water: zone.water };
 
   function draw(plants) {
     openDialog(`<div class="sheet-grab"></div><h2>${isNew ? 'New zone' : 'Zone details'}</h2>
       <div class="muted">${m2(polygonArea(zone.points) / 100)} m²</div>
-      <label>Zone name (optional)</label><input type="text" id="z-name" value="${esc(meta.name)}">
       <label>Light</label><select id="z-light" class="seg">${opts(SUN, meta.light)}</select>
       <label>Water needs</label><select id="z-water" class="seg">${opts(ZONE_WATER, meta.water)}</select>
       <h3 class="sec-title">Plants in this zone</h3>
@@ -1521,7 +1604,7 @@ function zoneDialog(border, zone, onClose, isNew) {
       <div class="dlg-btns"><button class="btn danger" id="z-del">Delete zone</button><button class="btn alt" id="z-cancel">${isNew ? 'Skip' : 'Cancel'}</button><button class="btn" id="z-save">Save</button></div>`,
     d => {
       // keep the zone fields when the dialog is redrawn (add/copy/create plant)
-      for (const [id, key] of [['#z-name', 'name'], ['#z-light', 'light'], ['#z-water', 'water']]) {
+      for (const [id, key] of [['#z-light', 'light'], ['#z-water', 'water']]) {
         d.querySelector(id).addEventListener('input', e => { meta[key] = e.target.value; });
       }
       d.querySelector('#z-add').onclick = () => { const cur = readAll(d); cur.push(newEntry()); draw(cur); };
@@ -1545,7 +1628,6 @@ function zoneDialog(border, zone, onClose, isNew) {
         if (await ask('Delete this zone?')) { border.zones = border.zones.filter(z => z !== zone); save(); closeDialog(); onClose?.(); }
       };
       d.querySelector('#z-save').onclick = () => {
-        zone.name = d.querySelector('#z-name').value.trim();
         zone.light = d.querySelector('#z-light').value;
         zone.water = d.querySelector('#z-water').value;
         zone.plants = readAll(d).filter(e => e.plantId);
@@ -1570,7 +1652,7 @@ function plantSummary(p) {
 
 // Create (plant = null) or edit a library plant. Calls onDone(plant) after saving; closes itself first.
 function plantDialog(plant, onDone, onCancel, canDelete = false) {
-  const p = plant ?? { id: uid(), name: '', color: '#e8a2c1', bloomFrom: 0, bloomTo: 0, water: '', sun: '', notes: '', type: '' };
+  const p = plant ?? { id: uid(), name: '', color: '#e8a2c1', bloomFrom: 0, bloomTo: 0, foliageFrom: 0, foliageTo: 0, water: '', sun: '', notes: '', type: '' };
   openDialog(`<h2>${plant ? 'Edit plant' : 'New plant'}</h2>
     ${plant ? '<p class="shared-note">Changes apply to every zone that uses this plant.</p>' : ''}
     <label>Name</label>
@@ -1579,8 +1661,11 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
     <p class="muted autofill-msg" id="pl-autofill-msg" hidden></p>
     <label>Type (required)</label><select id="pl-type" class="seg" data-clear="0"><option value="">Choose a type…</option>${PLANT_TYPES.map(([k, l]) => `<option value="${k}"${p.type === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
     <label>Bloom months</label>
-    <div class="months" id="pl-months"></div><p class="muted" id="pl-months-hint"></p>
+    <div class="months" id="pl-months"></div><p class="muted" id="pl-months-hint"></p><button class="clear-months" type="button" id="pl-months-clear">Clear bloom months</button>
     <select id="pl-from" class="seg-src">${monthOptions(p.bloomFrom)}</select><select id="pl-to" class="seg-src">${monthOptions(p.bloomTo)}</select>
+    <label>Foliage months</label>
+    <div class="months" id="foliage-months"></div><p class="muted" id="foliage-months-hint"></p><button class="clear-months" type="button" id="foliage-months-clear">Clear foliage months</button>
+    <select id="foliage-from" class="seg-src">${monthOptions(p.foliageFrom)}</select><select id="foliage-to" class="seg-src">${monthOptions(p.foliageTo)}</select>
     <label>Bloom colour</label>
     <div class="swatch-row"><div class="swatches" id="pl-swatches"></div><input type="color" id="pl-color" value="${esc(p.color)}" aria-label="Custom colour"></div>
     <div class="row two"><div class="grow"><label>Water</label><select id="pl-water" class="seg">${opts(WATER, p.water)}</select></div>
@@ -1612,6 +1697,8 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
         };
         set('#pl-from', r.bloomFrom);
         set('#pl-to', r.bloomTo);
+        set('#foliage-from', r.foliageFrom);
+        set('#foliage-to', r.foliageTo);
         set('#pl-color', r.color);
         set('#pl-water', r.water);
         set('#pl-sun', r.sun);
@@ -1642,6 +1729,8 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
         color: d.querySelector('#pl-color').value,
         bloomFrom: +d.querySelector('#pl-from').value,
         bloomTo: +d.querySelector('#pl-to').value,
+        foliageFrom: +d.querySelector('#foliage-from').value,
+        foliageTo: +d.querySelector('#foliage-to').value,
         water: d.querySelector('#pl-water').value,
         sun: d.querySelector('#pl-sun').value,
         height: Math.max(0, Math.round(+d.querySelector('#pl-height').value || 0)),
@@ -1660,21 +1749,24 @@ const opts = (list, sel) => list.map(([v, l]) => `<option value="${v}"${(sel || 
 const label = (list, v) => list.find(([k]) => k === v)?.[1];
 
 // ---------- colour calendar ----------
-function blooms(p, month) {
-  if (!p.bloomFrom || !p.bloomTo) return false;
-  return p.bloomFrom <= p.bloomTo ? month >= p.bloomFrom && month <= p.bloomTo : month >= p.bloomFrom || month <= p.bloomTo;
+function inMonths(from, to, month) {
+  if (!from || !to) return false;
+  return from <= to ? month >= from && month <= to : month >= from || month <= to;
 }
+const blooms = (p, month) => inMonths(p.bloomFrom, p.bloomTo, month);
+const hasFoliage = (p, month) => inMonths(p.foliageFrom, p.foliageTo, month);
+const calendarColor = (p, month) => blooms(p, month) ? p.color : hasFoliage(p, month) ? '#4f8a50' : '';
 
 function calendarDialog(borders) {
   const plants = [...new Map(borders.flatMap(b => b.zones.flatMap(z => z.plants.map(rp))).map(p => [p.plantId, p])).values()];
   const cells = MONTHS.map((m, i) => {
-    const list = plants.filter(p => blooms(p, i + 1));
-    const dots = [...new Set(list.map(p => p.color))].map(c => `<span class="dot" style="background:${esc(c)}"></span>`).join('');
+    const list = plants.filter(p => calendarColor(p, i + 1));
+    const dots = [...new Set(list.map(p => calendarColor(p, i + 1)))].map(c => `<span class="dot" style="background:${esc(c)}"></span>`).join('');
     const names = list.map(p => `<small>${esc(p.name)}</small>`).join('');
     return `<div class="m"><b>${m}</b>${dots || '<small>—</small>'}${names}</div>`;
   }).join('');
   openDialog(`<h2>Colour calendar</h2>
-    <p class="muted">Based on the bloom months you entered for each plant.</p>
+    <p class="muted">Flower colours indicate bloom; green indicates foliage without bloom.</p>
     <div class="cal">${cells}</div>
     <div class="dlg-btns"><button class="btn alt" id="c-close">Close</button></div>`,
   d => { d.querySelector('#c-close').onclick = closeDialog; });
@@ -1697,16 +1789,19 @@ function showPlants(tab = plantsTab) {
 
 function drawBloomCalendar(root) {
   const now = new Date().getMonth() + 1;
-  const withBloom = [...data.plants].filter(p => p.bloomFrom && p.bloomTo).sort(byName);
-  const none = data.plants.filter(p => !(p.bloomFrom && p.bloomTo));
-  const nowList = withBloom.filter(p => blooms(p, now));
+  const withMonths = [...data.plants].filter(p => (p.bloomFrom && p.bloomTo) || (p.foliageFrom && p.foliageTo)).sort(byName);
+  const none = data.plants.filter(p => !(p.bloomFrom && p.bloomTo) && !(p.foliageFrom && p.foliageTo));
+  const nowList = withMonths.filter(p => blooms(p, now));
   if (!data.plants.length) { root.innerHTML = '<p class="muted" style="margin-top:14px">No plants yet. Add plants with their bloom months to see the colour calendar.</p>'; return; }
   const full = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const head = MONTHS.map((m, i) => `<span class="cal-m${i + 1 === now ? ' now' : ''}">${m[0]}</span>`).join('');
-  const rows = withBloom.map(p => `<div class="cal-row"><span class="cal-name">${esc(p.name)}</span>${MONTHS.map((m, i) => `<span class="cal-cell${blooms(p, i + 1) ? ' on' : ''}" style="${blooms(p, i + 1) ? `background:${esc(p.color)}` : ''}" title="${esc(p.name)} · ${m}"></span>`).join('')}</div>`).join('');
+  const rows = withMonths.map(p => `<div class="cal-row"><span class="cal-name">${esc(p.name)}</span>${MONTHS.map((m, i) => {
+    const month = i + 1, color = calendarColor(p, month), state = blooms(p, month) ? 'In bloom' : hasFoliage(p, month) ? 'Foliage' : 'No foliage or bloom recorded';
+    return `<span class="cal-cell${color ? ' on' : ''}" style="${color ? `background:${esc(color)}` : ''}" title="${esc(p.name)} · ${m} · ${state}" aria-label="${esc(p.name)} · ${m} · ${state}"></span>`;
+  }).join('')}</div>`).join('');
   root.innerHTML = `<div class="bloom-now"><span class="bn-icon">${ICONS.tag}</span><div><b>In bloom in ${full[now - 1]}</b><small>${nowList.length} of ${data.plants.length} plants${nowList.length ? ' · ' + nowList.slice(0, 3).map(p => esc(p.name)).join(', ') + (nowList.length > 3 ? '…' : '') : ''}</small></div></div>
     <div class="cal-grid"><div class="cal-row cal-head"><span class="cal-name"></span>${head}</div>${rows}</div>
-    <p class="muted">Cells show each plant's bloom months in its own colour.${none.length ? ` Not shown (no bloom months set): ${none.map(p => esc(p.name)).join(', ')}.` : ''}</p>`;
+    <p class="muted">Flower colours indicate bloom; green indicates foliage without bloom. Blank cells have no recorded bloom or foliage.${none.length ? ` Not shown (no months set): ${none.map(p => esc(p.name)).join(', ')}.` : ''}</p>`;
 }
 
 function drawPlantLibrary(root) {
@@ -1725,8 +1820,9 @@ function drawPlantLibrary(root) {
     $('res').innerHTML = rows.length ? '' : `<p class="muted">${data.plants.length ? 'No plants found.' : 'No plants yet. Tap “+ Add plant” to add your first plant, or use Autofill to fill in details with AI.'}</p>`;
     for (const p of rows) {
       const places = data.borders.flatMap(b => b.zones.flatMap(z => z.plants.filter(e => e.plantId === p.id)
-        .map(e => `${b.name} – ${z.name || 'Unnamed zone'}${e.planted ? ' (planted ' + e.planted + ')' : ''}`)));
-      const c = document.createElement('div');
+        .map(e => `${b.name} – ${zonePlantNames(z.plants) || 'Empty zone'}${e.planted ? ' (planted ' + e.planted + ')' : ''}`)));
+      const c = document.createElement('button');
+      c.type = 'button';
       c.className = 'card click plant-card';
       c.innerHTML = `<span class="swatch" style="background:${esc(p.color)}"></span><div class="plant-info"><b>${esc(p.name)}</b>
         <div class="muted">${esc(plantSummary(p))}</div>
@@ -1743,41 +1839,50 @@ function drawPlantLibrary(root) {
 const isEmptyData = d => !d.borders?.length && !d.plants?.length && !d.gardens?.length && !d.garden;
 
 function refreshView() {
-  ({ list: showList, plants: () => showPlants(), settings: showSettings })[currentNav]?.();
+  if (!currentNav && currentEditorId) return borderPlantListOpen ? showBorderPlants(currentEditorId) : openEditor(currentEditorId);
+  ({ list: showList, garden: showGarden, plants: () => showPlants(), settings: showSettings })[currentNav]?.();
 }
 
 // Replaces local data with the cloud copy and links this device to that revision.
-async function applyRemote(remote, token) {
+async function applyRemote(remote, token, generation = dataGeneration) {
   if (!Array.isArray(remote.data?.borders)) throw new Error('The cloud copy is not a valid Border Planner backup.');
-  const next = remote.data;
+  const next = JSON.parse(JSON.stringify(remote.data));
   const migrated = migrate(next);
-  data = next;
-  await saveData(data);
-  cloudRevision = remote.revision;
+  let revision = remote.revision;
   if (migrated) {
-    const saved = await cloud.saveUserData(JSON.parse(JSON.stringify(data)), cloudRevision, token);
+    const saved = await cloud.saveUserData(next, revision, token);
     if (!saved) return false;
-    cloudRevision = saved.revision;
+    revision = saved.revision;
   }
+  if (generation !== dataGeneration || savePending) return false;
+  await saveData(next);
+  if (generation !== dataGeneration || savePending) {
+    await saveData(data);
+    return false;
+  }
+  data = next;
+  cloudRevision = revision;
   cloud.linkAccount(cloudUser.id, cloudRevision);
   cloud.clearAccountDirty(cloudUser.id);
   return true;
 }
 
 async function uploadData(expectedRevision, token) {
-  const saved = await cloud.saveUserData(JSON.parse(JSON.stringify(data)), expectedRevision, token);
+  const snapshot = JSON.parse(JSON.stringify(data));
+  const saved = await cloud.saveUserData(snapshot, expectedRevision, token);
   if (!saved) return false;
   cloudRevision = saved.revision;
   cloud.linkAccount(cloudUser.id, cloudRevision);
-  cloud.clearAccountDirty(cloudUser.id);
+  if (canonicalJSON(data) === canonicalJSON(snapshot)) cloud.clearAccountDirty(cloudUser.id);
+  else cloud.markAccountDirty(cloudUser.id);
   return true;
 }
 
 let reconciling = false;
 
-// Keeps this device and the account's cloud copy in step. Only real conflicts need a decision.
+// The cloud copy wins conflicts; preserve the device copy before replacing it.
 async function inspectCloudAccount({ silent = false } = {}) {
-  if (!cloudUser || reconciling) return;
+  if (!cloudUser || reconciling || cloudSaveInProgress) return;
   reconciling = true;
   if (!silent) updateCloudStatus('Syncing…');
   try {
@@ -1787,96 +1892,69 @@ async function inspectCloudAccount({ silent = false } = {}) {
     const linked = link?.userId === cloudUser.id;
     const dirty = cloud.getDirtyAccount() === cloudUser.id;
     const same = remote && canonicalJSON(data) === canonicalJSON(remote.data);
-    const remoteEmpty = remote && isEmptyData(remote.data || {});
     cloudRevision = linked ? link.revision : null;
     cloudChoice = null;
     cloudConflict = false;
 
     const synced = () => updateCloudStatus(`Synced · revision ${cloudRevision}`);
-    const download = async () => {
-      if (!await applyRemote(remote, token)) throw new Error('The cloud copy changed. Try again.');
-      synced();
+    const download = async preserve => {
+      cloudConflict = true;
+      if (savePending) {
+        updateCloudStatus('Waiting for local changes to finish saving before loading cloud data.');
+        return;
+      }
+      const generation = dataGeneration;
+      if (preserve) await saveRecovery(cloudUser.id, JSON.parse(JSON.stringify(data)));
+      if (savePending) {
+        updateCloudStatus('Local data changed during sync. Try syncing again.');
+        return;
+      }
+      if (!await applyRemote(remote, token, generation)) throw new Error('Data changed during sync. Try syncing again.');
+      cloudConflict = false;
+      if (preserve) updateCloudStatus(`Cloud data loaded · revision ${cloudRevision}. A local recovery copy was preserved on this device.`);
+      else synced();
       refreshView();
     };
     const upload = async expected => {
       if (!await uploadData(expected, token)) throw new Error('The cloud copy changed. Try again.');
       synced();
     };
-    const choose = message => {
-      cloudChoice = { remote, linked };
-      cloudConflict = linked;
-      cloudStatus = message;
-    };
-
     if (!remote) {
-      if (linked) choose('No cloud copy was found. Choose whether to upload this device’s data.');
-      else await upload(null);
+      cloudConflict = true;
+      cloudChoice = { remote: null };
+      updateCloudStatus('No cloud garden exists for this account. Start empty or deliberately import this device.');
     } else if (linked && remote.revision === link.revision) {
-      if (dirty || !same) {
+      if (dirty) {
         if (savePending) return;
         cloud.markAccountDirty(cloudUser.id);
         await upload(remote.revision);
-      } else synced();
+      } else if (!same) await download(!isEmptyData(data));
+      else synced();
     } else if (linked) {
-      if (!dirty && !savePending) await download();
-      else choose('This device and another device both changed. Choose which copy to keep.');
+      await download(!same && !isEmptyData(data));
     } else if (same) {
       cloud.linkAccount(cloudUser.id, remote.revision);
       cloudRevision = remote.revision;
       synced();
-    } else if (isEmptyData(data)) await download();
-    else if (remoteEmpty) await upload(remote.revision);
-    else choose('This account already has cloud data and so does this device. Choose which copy to use.');
+    } else {
+      await download(!isEmptyData(data));
+    }
     if (!silent || cloudChoice) renderCloudSettings();
   } catch (error) {
     updateCloudStatus(`Saved on this device. Could not sync: ${error.message}`);
   } finally {
     reconciling = false;
-  }
-}
-
-async function useCloudCopy() {
-  let remote = cloudChoice?.remote;
-  if (!remote) return;
-  if (!Array.isArray(remote.data?.borders)) {
-    notify('The cloud copy is not a valid Border Planner backup.');
-    return;
-  }
-  if (!await ask('Replace the data on this device with the cloud copy?', 'Use cloud copy')) return;
-  try {
-    const token = await cloud.getAccessToken();
-    const latest = await cloud.getUserData(cloudUser.id, token);
-    if (!latest || latest.revision !== remote.revision) {
-      cloudChoice = { remote: latest, linked: cloudChoice.linked };
-      cloudConflict = cloudChoice.linked;
-      updateCloudStatus('The cloud copy changed. Review the current version before replacing local data.');
-      renderCloudSettings();
-      return;
-    }
-    if (!await applyRemote(latest, token)) {
-      cloudConflict = true;
-      cloudChoice = { remote: await cloud.getUserData(cloudUser.id, token), linked: true };
-      updateCloudStatus('Cloud data changed during migration. Choose which copy to keep in the Account tab.');
-      showList();
-      return;
-    }
-    cloudChoice = null;
-    cloudConflict = false;
-    updateCloudStatus(`Synced · revision ${cloudRevision}`);
-    showList();
-  } catch (error) {
-    updateCloudStatus(`Could not use cloud copy: ${error.message}`);
-    renderCloudSettings();
+    if (!cloudConflict && cloudUser && cloud.getDirtyAccount() === cloudUser.id) queueCloudSave();
   }
 }
 
 async function uploadLocalCopy() {
-  if (!cloudUser || !cloudChoice) return;
-  const remote = cloudChoice.remote;
-  if (remote && !await ask('Replace the cloud copy for this account with this device’s data? Other devices will receive this copy.', 'Replace cloud data')) return;
+  if (!cloudUser || !cloudChoice || cloudChoice.remote) return;
+  if (!await ask('Import this device’s garden as the new cloud garden?', 'Import to cloud')) return;
   try {
     const token = await cloud.getAccessToken();
-    const saved = await cloud.saveUserData(JSON.parse(JSON.stringify(data)), remote?.revision ?? null, token);
+    const snapshot = JSON.parse(JSON.stringify(data));
+    const saved = await cloud.saveUserData(snapshot, null, token);
     if (!saved) {
       cloudConflict = true;
       updateCloudStatus('The cloud copy changed while syncing. Check again before choosing a copy.');
@@ -1885,9 +1963,11 @@ async function uploadLocalCopy() {
     }
     cloudRevision = saved.revision;
     cloud.linkAccount(cloudUser.id, cloudRevision);
-    cloud.clearAccountDirty(cloudUser.id);
+    if (canonicalJSON(data) === canonicalJSON(snapshot)) cloud.clearAccountDirty(cloudUser.id);
+    else cloud.markAccountDirty(cloudUser.id);
     cloudChoice = null;
     cloudConflict = false;
+    if (cloud.getDirtyAccount() === cloudUser.id) queueCloudSave();
     updateCloudStatus(`Synced just now · revision ${cloudRevision}`);
     renderCloudSettings();
   } catch (error) {
@@ -1896,10 +1976,30 @@ async function uploadLocalCopy() {
   }
 }
 
+async function startEmptyCloud() {
+  if (!cloudUser || !cloudChoice || cloudChoice.remote) return;
+  if (!await ask('Start an empty cloud garden? This device’s existing garden will be preserved as a local recovery copy.', 'Start empty')) return;
+  try {
+    if (savePending) { notify('Wait for local changes to finish saving, then try again.'); return; }
+    const token = await cloud.getAccessToken();
+    const next = { ...emptyData(), gardens: [] };
+    const saved = await cloud.saveUserData(next, null, token);
+    if (!saved) {
+      updateCloudStatus('Cloud data was created on another device. Loading it instead.');
+      await inspectCloudAccount();
+      return;
+    }
+    cloud.clearAccountLink();
+    await inspectCloudAccount();
+  } catch (error) {
+    updateCloudStatus(`Could not start an empty cloud garden: ${error.message}`);
+    renderCloudSettings();
+  }
+}
+
 function renderCloudSettings() {
   const root = $('cloud-sync-panel');
   if (!root) return;
-  const settings = cloud.getCloudConfig();
   if (cloudUser) {
     root.innerHTML = `<div class="profile"><span class="avatar">${esc((cloudUser.email || 'A')[0].toUpperCase())}</span><div><b>${esc(cloudUser.email || 'your account')}</b><small>Signed in</small></div></div>
       <p class="muted cloud-sync-status" id="cloud-sync-status">${esc(cloudStatus)}</p>
@@ -1908,10 +2008,13 @@ function renderCloudSettings() {
         <button class="btn alt" type="button" id="cloud-sign-out">Sign out</button>
       </div>
       ${cloudChoice ? `<div class="cloud-sync-choice">
-        <p>${cloudChoice.remote ? 'There is a cloud copy for this account. Choose explicitly; neither copy is replaced until you confirm.' : 'There is no cloud copy yet.'}</p>
-        ${cloudChoice.remote ? '<button class="btn alt" type="button" id="cloud-use-copy">Use cloud copy on this device</button>' : ''}
-        <button class="btn" type="button" id="cloud-upload-copy">${cloudChoice.remote ? 'Replace cloud with this device' : 'Upload this device to cloud'}</button>
+        <p>There is no cloud garden yet. Choose how to start.</p>
+        <button class="btn" type="button" id="cloud-start-empty">Start empty</button>
+        <button class="btn alt" type="button" id="cloud-upload-copy">Import this device to new cloud garden</button>
       </div>` : ''}
+      <label for="cloud-recovery-list">Preserved local copies</label>
+      <select id="cloud-recovery-list"><option value="">Loading…</option></select>
+      <button class="btn alt" type="button" id="cloud-recovery">Export selected local copy</button>
       <p class="muted">Changes sync to your account automatically, and you stay signed in on this device. Garden data is private to this account.</p>`;
     $('cloud-check').onclick = inspectCloudAccount;
     $('cloud-sign-out').onclick = async () => {
@@ -1927,43 +2030,39 @@ function renderCloudSettings() {
         notify(`Could not sign out: ${error.message}`);
       }
     };
-    $('cloud-use-copy')?.addEventListener('click', useCloudCopy);
+    $('cloud-start-empty')?.addEventListener('click', startEmptyCloud);
     const uploadButton = $('cloud-upload-copy');
     if (uploadButton) uploadButton.onclick = uploadLocalCopy;
+    const recoveryList = $('cloud-recovery-list');
+    let recoveries = [];
+    loadRecoveries(cloudUser.id).then(backups => {
+      if (!recoveryList.isConnected) return;
+      recoveries = backups;
+      recoveryList.innerHTML = backups.length
+        ? backups.map((backup, i) => `<option value="${i}">${esc(new Date(backup.savedAt).toLocaleString())}</option>`).reverse().join('')
+        : '<option value="">No preserved local copies</option>';
+    }).catch(error => { if (recoveryList.isConnected) notify(`Could not load local copies: ${error.message}`); });
+    $('cloud-recovery').onclick = () => {
+      try {
+        if (recoveryList.value === '' || !recoveries[+recoveryList.value]) { notify('No preserved local copies on this device.'); return; }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(recoveries[+recoveryList.value].data)], { type: 'application/json' }));
+        a.download = 'border-planner-local-recovery.json';
+        a.click();
+        URL.revokeObjectURL(a.href);
+      } catch (error) { notify(`Could not export local copies: ${error.message}`); }
+    };
     return;
   }
 
-  root.innerHTML = `${settings ? `<p class="muted">Sign in on each device with the same account to sync your garden. Each account has private data.</p>
+  root.innerHTML = `<p class="muted">Sign in on each device with the same account to sync your garden. Each account has private data.</p>
     <label for="cloud-email">Email</label><input id="cloud-email" type="email" autocomplete="email" required>
     <label for="cloud-password">Password</label><input id="cloud-password" type="password" autocomplete="current-password" required>
     <p class="muted cloud-sync-status" id="cloud-sync-status">${esc(cloudStatus)}</p>
     <div class="row"><button class="btn" type="button" id="cloud-sign-in">Sign in</button>
-    <button class="btn alt" type="button" id="cloud-sign-up">Create account</button></div>`
-    : `<p class="muted">Add your Supabase project connection below to enable accounts and private cloud sync. Your local app continues to work without it.</p>
-      <p class="muted cloud-sync-status" id="cloud-sync-status">${esc(cloudStatus)}</p>`}
-    <details class="cloud-setup">
-      <summary>${settings ? 'Supabase project connection' : 'Set up Supabase connection'}</summary>
-      <p class="muted">Use your Supabase Project URL and the publishable (or legacy anon) public key. Never enter a service-role key here.</p>
-      <label for="cloud-project-url">Project URL</label><input id="cloud-project-url" type="url" autocomplete="url" placeholder="https://your-project.supabase.co" value="${esc(settings?.url || '')}">
-      <label for="cloud-public-key">Publishable / anon public key</label><input id="cloud-public-key" type="text" autocomplete="off" value="${esc(settings?.publicKey || '')}">
-      <button class="btn alt" type="button" id="cloud-save-config">Save connection</button>
-      <p class="muted">Run the included <code>supabase-schema.sql</code> in your Supabase SQL Editor first. Setup instructions are in <code>SUPABASE_SETUP.md</code>.</p>
-    </details>`;
+    <button class="btn alt" type="button" id="cloud-sign-up">Create account</button></div>`;
   $('cloud-sign-in')?.addEventListener('click', () => authenticate('sign-in'));
   $('cloud-sign-up')?.addEventListener('click', () => authenticate('sign-up'));
-  $('cloud-save-config')?.addEventListener('click', () => {
-    try {
-      cloud.configureCloud($('cloud-project-url').value, $('cloud-public-key').value);
-      cloudUser = null;
-      cloudRevision = null;
-      cloudChoice = null;
-      cloudConflict = false;
-      cloudStatus = 'Project connection saved on this device.';
-      renderCloudSettings();
-    } catch (error) {
-      updateCloudStatus(error.message);
-    }
-  });
 }
 
 async function authenticate(action) {
@@ -1978,6 +2077,7 @@ async function authenticate(action) {
     if (action === 'sign-in') {
       const session = await cloud.signIn(email, password);
       cloudUser = session.user;
+      cloudConflict = true;
       cloudStatus = 'Signed in. Checking cloud data…';
       await inspectCloudAccount();
     } else {
@@ -1987,6 +2087,7 @@ async function authenticate(action) {
         return false;
       }
       cloudUser = result.session.user;
+      cloudConflict = true;
       await inspectCloudAccount();
     }
     return !!cloudUser;
@@ -2017,7 +2118,7 @@ function showWelcome() {
       <button class="btn" type="submit" id="welcome-create">Create account</button>
       <button class="btn alt" type="button" id="welcome-signin">Sign in</button>
     </form>
-    <p class="welcome-note small">Your data stays on this device until you choose to sync it. Nothing is overwritten without asking.</p>
+    <p class="welcome-note small">Sign in to load your cloud garden. A different local garden is preserved on this device.</p>
   </div>`;
   document.body.append(el);
   const finish = goToAccount => {
@@ -2077,14 +2178,15 @@ function showSettings() {
 // ---------- start ----------
 (async () => {
   data = await loadData();
-  if (migrate(data)) save();
+  if (migrate(data)) await saveData(data);
   showList();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   try {
     cloud.consumeAuthRedirect();
-    if (cloud.getCloudConfig() && cloud.getStoredSession()) {
+    if (cloud.getStoredSession()) {
       const session = await cloud.restoreSession();
       cloudUser = session.user;
+      cloudConflict = true;
       cloudStatus = 'Signed in. Checking cloud data…';
       await inspectCloudAccount();
     } else if (!localStorage.getItem(WELCOME_KEY)) {
@@ -2094,7 +2196,7 @@ function showSettings() {
     updateCloudStatus(`Local data is available, but cloud sync could not start: ${error.message}`);
   }
   const autoSync = () => {
-    if (cloudUser && !cloudChoice && !cloudConflict && !savePending && !cloudSaveInProgress && ['list', 'plants', 'settings'].includes(currentNav)) {
+    if (cloudUser && !cloudChoice && !savePending && !cloudSaveInProgress && ['list', 'plants', 'settings'].includes(currentNav)) {
       inspectCloudAccount({ silent: true });
     }
   };

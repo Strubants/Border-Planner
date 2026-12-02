@@ -28,13 +28,14 @@ export function zoneEntries(zone, plants, filter) {
 export const zoneVisible = (zone, plants, filter) =>
   !zone.plants.length || zoneEntries(zone, plants, filter).length > 0;
 
-// Renders the filter chips into `el` and calls onChange(filter) when one is toggled.
-export function mountTypeFilter(el, filter, onChange) {
+// Renders filter chips or checkboxes and calls onChange(filter) when one is toggled.
+export function mountTypeFilter(el, filter, onChange, { checkboxes = false } = {}) {
   const draw = () => {
-    el.innerHTML = PLANT_TYPES.map(([k, l]) =>
-      `<button type="button" class="type-chip${filter.has(k) ? ' on' : ''}" data-type="${k}" aria-pressed="${filter.has(k)}">${l}</button>`).join('');
+    el.innerHTML = PLANT_TYPES.map(([k, l]) => checkboxes
+      ? `<label><input type="checkbox" data-type="${k}"${filter.has(k) ? ' checked' : ''}> ${l}</label>`
+      : `<button type="button" class="type-chip${filter.has(k) ? ' on' : ''}" data-type="${k}" aria-pressed="${filter.has(k)}">${l}</button>`).join('');
   };
-  el.onclick = e => {
+  const toggle = e => {
     const k = e.target.closest('[data-type]')?.dataset.type;
     if (!k) return;
     if (filter.has(k)) filter.delete(k); else filter.add(k);
@@ -42,5 +43,6 @@ export function mountTypeFilter(el, filter, onChange) {
     draw();
     onChange(filter);
   };
+  if (checkboxes) el.onchange = toggle; else el.onclick = toggle;
   draw();
 }

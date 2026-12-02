@@ -1,10 +1,10 @@
 # Enable accounts and device sync
 
-The app remains local-first: changes save to the device immediately and sync to Supabase when online. Each account stores one private Border Planner data set, so use the same account on your phone and desktop and a separate account for each family member.
+Changes are cached on the device and sync to Supabase when online. The cloud copy is authoritative for each account, so sign in with the same account on every device.
 
-## 1. Create a Supabase project
+## 1. Use the built-in Supabase project
 
-Create a project in Supabase. Email/password authentication and the free project tier are sufficient to get started. Garden records, including saved addresses and photos, will be stored in this project.
+The app uses the project configured in [`cloud-sync.js`](./cloud-sync.js). Garden records, including saved addresses and photos, are stored in that project.
 
 ## 2. Create the private data table
 
@@ -22,18 +22,17 @@ Add the same URL to the allowed redirect URLs. Enable the Email provider. If ema
 
 ## 4. Connect each device
 
-In Supabase **Project Settings → API**, copy the Project URL and the **publishable key** (or legacy `anon` public key). In Border Planner, open **Backup → Supabase project connection**, enter both values, and save. Repeat this connection setup on each device.
+The built-in Supabase connection is used automatically on every device; users do not need to configure it.
 
 The publishable/anon key is intended for browser apps; Row Level Security protects user records. **Never paste a `service_role` or secret key into the app.**
 
 Create an account and confirm its email if requested. After signing in:
 
-- On the device with your existing garden, choose **Upload this device to cloud**.
-- On the other devices for that same person, sign in and choose **Use cloud copy on this device**.
-- Your sister can create her own account and upload her own local garden.
+- If the account has no cloud garden yet, explicitly choose **Import this device to new cloud garden** or **Start empty**.
+- On other devices, the existing cloud garden loads automatically; it cannot be replaced using the device upload button.
 
-The app asks before replacing either copy. If another device has saved a different revision, automatic sync pauses and the Backup & Sync page asks you to choose which copy to keep. Export a backup before resolving a conflict if you want to retain both versions.
+When a different cloud garden replaces a non-empty local copy, the local version is preserved on that device, including unsynced changes. In **Account**, select a preserved local copy and export it as a normal backup. Preserved copies are device-local, not synced. Importing a backup explicitly replaces the current garden and then syncs it to the cloud.
 
 ## Local development
 
-For a local test server, configure that server's own origin in Supabase's allowed redirect URLs. The app only accepts plain HTTP project URLs for `localhost` or `127.0.0.1`; hosted projects must use HTTPS.
+For a local test server, configure that server's own origin in Supabase's allowed redirect URLs.

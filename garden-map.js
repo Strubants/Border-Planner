@@ -1,5 +1,7 @@
 import { uid } from './store.js';
 import { loadTypeFilter, zoneEntries, zoneVisible, mountTypeFilter } from './plant-types.js';
+import { centroid, pointInPolygon } from './geometry.js';
+import { createLabelLayout, labelFitsZone } from './label-layout.js';
 
 const ORTHO_URL = 'https://geo.api.vlaanderen.be/OFW/wmts';
 const WFS_URL = 'https://geo.api.vlaanderen.be/GRB/wfs';
@@ -31,8 +33,6 @@ const GI = Object.fromEntries(Object.entries({
   back: '<path d="M15 5l-7 7 7 7"/>',
   fullscreen: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
   hammer: '<path d="M14 3l7 7-3 3-7-7z"/><path d="M12.5 8.5L4 17l3 3 8.5-8.5"/>',
-  satellite: '<rect x="9" y="9" width="6" height="6" rx="1" transform="rotate(45 12 12)"/><path d="M4.5 9.5l3-3M16.5 17.5l3-3M5 5l4 4M15 15l4 4"/><path d="M17 3.5a4.5 4.5 0 013.5 3.5M16.5 6.5A1.8 1.8 0 0117.5 7.5"/>',
-  photo: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
   perimeter: '<path d="M12 3l8 6-3 11H7L4 9z" stroke-dasharray="3 3"/>',
   home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
   pin: '<path d="M12 21s7-6 7-11a7 7 0 10-14 0c0 5 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>',
@@ -87,6 +87,28 @@ function containsPoint(ring, x, y) {
     if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
   }
   return inside;
+}
+
+function overlapsImageArea(polygon, polygons) {
+  const intersects = (a, b, c, d) => {
+    const cross = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    const onSegment = (p, q, r) => Math.abs(cross(p, q, r)) < 1e-8 &&
+      r.x >= Math.min(p.x, q.x) && r.x <= Math.max(p.x, q.x) &&
+      r.y >= Math.min(p.y, q.y) && r.y <= Math.max(p.y, q.y);
+    const abC = cross(a, b, c), abD = cross(a, b, d), cdA = cross(c, d, a), cdB = cross(c, d, b);
+    return (abC * abD < 0 && cdA * cdB < 0) ||
+      onSegment(a, b, c) || onSegment(a, b, d) || onSegment(c, d, a) || onSegment(c, d, b);
+  };
+  return polygons.some(rings => {
+    if (!rings.length || !rings[0].length) return false;
+    if (polygon.some(point => containsPoint(rings[0], point.x, point.y) &&
+      !rings.slice(1).some(ring => containsPoint(ring, point.x, point.y)))) return true;
+    if (rings[0].some(([x, y]) => pointInPolygon({ x, y }, polygon))) return true;
+    return rings.some(ring => ring.some(([x, y], i) => {
+      const next = ring[(i + 1) % ring.length];
+      return polygon.some((point, j) => intersects(point, polygon[(j + 1) % polygon.length], { x, y }, { x: next[0], y: next[1] }));
+    }));
+  });
 }
 
 function featureInsideParcel(geometry, parcelPolygons) {
@@ -144,15 +166,16 @@ export function orthoTiles(view, desiredResolution) {
   };
 }
 
-export function mountGardenMap(container, garden, { borders, plants, onChange, gardens = [], activeGardenId, onSelectGarden, onRemoveGarden }) {
+export function mountGardenMap(container, garden, { borders, plants, onChange, confirmRemove, gardens = [], activeGardenId, onSelectGarden, onRemoveGarden }) {
   const typeFilter = loadTypeFilter();
   const planning = gardenPlanning(garden);
   const bounds = parcelBounds(garden);
+  const isLegacyBorder = border => !border.geo?.gardenId || !gardens.some(item => item.id === border.geo.gardenId);
   const maskId = `garden-mask-${uid()}`;
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.classList.add('garden-map');
   svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', 'Interactive garden map. Tap to add outline points, drag to pan, and pinch to zoom.');
+  svg.setAttribute('aria-label', 'Interactive garden map. Drag corners to adjust the image or garden outline, drag to pan, and pinch to zoom.');
   const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
   const parcelMask = document.createElementNS('http://www.w3.org/2000/svg', 'mask');
   parcelMask.id = maskId;
@@ -167,6 +190,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
       return group;
     });
   tileLayer.setAttribute('mask', `url(#${maskId})`);
+  borderLayer.setAttribute('mask', `url(#${maskId})`);
   svg.append(defs, tileLayer, parcelLayer, imageBoundaryLayer, gardenBoundaryLayer, buildingLayer, borderLayer);
   container.innerHTML = `
     <div class="garden-workspace">
@@ -179,9 +203,8 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
           <button class="gm-btn" type="button" id="garden-toggle-tools" aria-expanded="false" aria-label="Tools" title="Tools">${GI.hammer}</button>
           <div class="garden-rail-tools">
             <button class="gm-btn" type="button" data-tool-open="gardens" aria-label="Saved gardens" title="Saved gardens">${GI.home}</button>
-            <button class="gm-btn" type="button" data-tool-open="image" aria-label="Satellite view" title="Satellite view">${GI.satellite}</button>
             <button class="gm-btn" type="button" data-tool-open="garden" aria-label="Garden perimeter" title="Garden perimeter">${GI.perimeter}</button>
-            <button class="gm-btn" type="button" data-tool-open="place" aria-label="Place borders" title="Place borders">            ${GI.pin}</button>
+            <button class="gm-btn" type="button" data-tool-open="place" aria-label="Place older borders" title="Place older borders">${GI.pin}</button>
                       </div>
                     </div>
         <div class="garden-map-wrap"></div>
@@ -199,7 +222,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
               <a class="garden-attribution" href="https://metadata.vlaanderen.be/srv/api/records/50134be3-f0cd-47c5-8f6e-4a0936287947" target="_blank" rel="noreferrer">© Digitaal Vlaanderen</a>
             </div>
             <div class="garden-toggle-stack">
-              <div class="type-filter inline" id="garden-type-filter" aria-label="Show plant types"></div>
+              <details class="garden-filter"><summary>${GI.layers}<span>Filter plants</span></summary><div id="garden-type-filter"></div></details>
               <button class="garden-view-toggle" type="button" id="garden-label-toggle" aria-pressed="true">${GI.tag}<span>Labels</span></button>
               <button class="garden-view-toggle" type="button" id="garden-view-toggle" aria-pressed="true">${GI.layers}<span>Satellite</span></button>
             </div>
@@ -211,21 +234,6 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
             <select id="garden-saved-select" aria-label="Select a saved garden"></select>
             <button class="gm-btn danger" type="button" id="garden-remove-saved" aria-label="Remove garden" title="Remove garden">${GI.x}</button>
           </div>
-        </section>
-        <section class="garden-tool-section" data-tool-panel="image" hidden>
-          <h3>Satellite view</h3>
-          <div class="garden-tool-actions">
-            <button class="gm-btn" type="button" id="garden-draw-image-area" aria-label="Add area" title="Add area">${GI.plus}</button>
-            <button class="gm-btn" type="button" id="garden-edit-image-area" aria-label="Edit area" title="Edit area">${GI.pencil}</button>
-            <button class="gm-btn danger" type="button" id="garden-reset-image-area" hidden aria-label="Reset area" title="Reset area">${GI.x}</button>
-            <button class="gm-btn primary" type="button" id="garden-finish-image-area" hidden aria-label="Save" title="Save">${GI.check}</button>
-            <button class="gm-btn" type="button" id="garden-undo-image-area" hidden aria-label="Undo point" title="Undo point">${GI.undo}</button>
-            <button class="gm-btn" type="button" id="garden-add-image-point" hidden aria-pressed="false" aria-label="Add point" title="Add point">${GI.pointPlus}</button>
-            <button class="gm-btn" type="button" id="garden-remove-image-point" hidden disabled aria-label="Remove selected point" title="Remove selected point">${GI.pointMinus}</button>
-            <button class="gm-btn primary" type="button" id="garden-done-edit-image-area" hidden aria-label="Done" title="Done">${GI.check}</button>
-            <button class="gm-btn" type="button" id="garden-cancel-image-area" hidden aria-label="Cancel" title="Cancel">${GI.x}</button>
-          </div>
-          <p class="garden-tool-hint" id="garden-image-area-status"></p>
         </section>
         <section class="garden-tool-section" data-tool-panel="garden" hidden>
           <h3>Garden perimeter</h3>
@@ -243,7 +251,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
           <p class="garden-tool-hint" id="garden-perimeter-status"></p>
         </section>
         <section class="garden-tool-section" data-tool-panel="place" hidden>
-          <h3>Place borders</h3>
+          <h3>Place older borders</h3>
           <div class="garden-tool-actions garden-place-row">
             <select id="garden-border-select" aria-label="Border to place"></select>
             <button class="gm-btn primary" type="button" id="garden-place-border" aria-label="Place on map" title="Place on map">${GI.pin}</button>
@@ -264,12 +272,11 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
   }, true);
   const placementsList = container.querySelector('#garden-placements');
   const borderSelect = container.querySelector('#garden-border-select');
-  const imageAreaStatus = container.querySelector('#garden-image-area-status');
   const perimeterStatus = container.querySelector('#garden-perimeter-status');
   const workspace = container.querySelector('.garden-workspace');
   const toolsToggle = container.querySelector('#garden-toggle-tools');
   const viewToggle = container.querySelector('#garden-view-toggle');
-  mountTypeFilter(container.querySelector('#garden-type-filter'), typeFilter, () => draw());
+  mountTypeFilter(container.querySelector('#garden-type-filter'), typeFilter, () => draw(), { checkboxes: true });
   const view = { x: 0, y: 0, w: 1, h: 1 };
   let initialFrame;
   const state = {
@@ -280,6 +287,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
     shapeDraft: null,
     editingKind: null,
     editSnapshot: null,
+    editWasNew: false,
     selectedVertex: -1,
     tileKey: '',
     featureMarkup: '',
@@ -291,7 +299,13 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
 
   function outlinePoints(kind) {
     if (state.shapeDraft?.kind === kind) return state.shapeDraft.points;
-    return kind === 'image' ? planning.imageBoundary : planning.gardenBoundary;
+    return kind === 'image' ? planning.imageBoundary || initialImageBoundary() : planning.gardenBoundary;
+  }
+
+  function initialImageBoundary() {
+    const pad = 0.25, w = bounds.maxX - bounds.minX, h = bounds.maxY - bounds.minY;
+    const [x0, x1, y0, y1] = [bounds.minX - w * pad, bounds.maxX + w * pad, bounds.minY - h * pad, bounds.maxY + h * pad];
+    return [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
   }
 
   function imageRings() {
@@ -383,6 +397,8 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
   }
 
   function draw() {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     resizeView();
     svg.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`);
     const stroke = Math.max(view.w * 0.002, 0.15);
@@ -411,8 +427,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
     parcelMask.setAttribute('width', String(view.w));
     parcelMask.setAttribute('height', String(view.h));
     parcelMask.innerHTML = `<rect x="${view.x}" y="${view.y}" width="${view.w}" height="${view.h}" fill="black"/>
-      <path d="${imageryBoundary}" fill="white" fill-rule="evenodd"/>
-      <path d="${imageryBoundary}" fill="none" stroke="white" stroke-width="10" stroke-linejoin="round"/>`;
+      <path d="${imageryBoundary}" fill="white" fill-rule="evenodd"/>`;
     const showOfficialParcel = false;
     parcelLayer.innerHTML = showOfficialParcel
       ? `<path d="${parcelPolygons}" class="garden-parcel-casing" fill-rule="evenodd" vector-effect="non-scaling-stroke"/>
@@ -423,41 +438,84 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
     container.querySelector('.legend-official-parcel').hidden = !showOfficialParcel;
     container.querySelector('.legend-image-boundary').hidden = true;
 
-    let markup = '';
-    for (const placement of planning.placements) {
+    let markup = '', labelMarkup = '';
+    const labels = createLabelLayout(svg, view);
+    const scale = view.w / rect.width;
+    const placements = [...planning.placements];
+    for (const border of borders) {
+      if (border.geo?.gardenId !== garden.id || border.points.length < 3 || placements.some(item => item.borderId === border.id)) continue;
+      const xs = border.points.map(point => point.x), ys = border.points.map(point => point.y);
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      const a = (border.geo.rot || 0) * Math.PI / 180;
+      placements.push({
+        borderId: border.id, automatic: true, rotation: border.geo.rot || 0,
+        x: border.geo.x + 0.01 * (cx * Math.cos(a) - cy * Math.sin(a)),
+        y: border.geo.y - 0.01 * (cx * Math.sin(a) + cy * Math.cos(a)),
+      });
+    }
+    for (const placement of placements) {
       const border = borders.find(item => item.id === placement.borderId);
       if (!border || border.points.length < 3) continue;
       const xs = border.points.map(point => point.x), ys = border.points.map(point => point.y);
       const centerX = (Math.min(...xs) + Math.max(...xs)) / 2;
       const centerY = (Math.min(...ys) + Math.max(...ys)) / 2;
+      const angle = (placement.rotation || 0) * Math.PI / 180;
+      const worldOutline = border.points.map(point => {
+        const x = point.x - centerX, y = point.y - centerY;
+        return {
+          x: placement.x + 0.01 * (x * Math.cos(angle) - y * Math.sin(angle)),
+          y: placement.y - 0.01 * (x * Math.sin(angle) + y * Math.cos(angle)),
+        };
+      });
+      if (!overlapsImageArea(worldOutline, activeRings)) continue;
       const selected = placement.id === state.selectedPlacement;
-      const zones = border.zones.filter(zone => zoneVisible(zone, plants, typeFilter)).map(zone => {
+      const visibleZones = border.zones.filter(zone => zoneVisible(zone, plants, typeFilter));
+      const zones = visibleZones.map(zone => {
         const path = `${zone.points.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join('')}Z`;
         const color = zoneEntries(zone, plants, typeFilter).map(entry => dataPlantColor(entry)).find(Boolean) || '#c3d6af';
         return `<path d="${path}" fill="${esc(color)}" fill-opacity=".68" stroke="#42543c" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
       }).join('');
       const outline = `${border.points.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join('')}Z`;
-      const labelFontSize = 14 * view.w / svg.clientWidth;
-      const labelHeight = 20 * view.w / svg.clientWidth;
-      const labelWidth = (border.name.length * 7.5 + 16) * view.w / svg.clientWidth;
-      const labelY = -placement.y - labelHeight - 8 * view.w / svg.clientWidth;
-      markup += `<g data-placement="${esc(placement.id)}" transform="translate(${placement.x},${-placement.y}) rotate(${placement.rotation || 0}) scale(0.01) translate(${-centerX},${-centerY})" class="garden-placed-border${selected ? ' selected' : ''}">
+      const labelFontSize = 14 * scale;
+      const labelHeight = 20 * scale;
+      const labelWidth = (labels.width(border.name, 14, 650, 'system-ui, sans-serif') + 16) * scale;
+      const labelY = -placement.y - labelHeight - 8 * scale;
+      if (planning.showLabels !== false && border.name && labelFitsZone(border.points, 0.01 / scale) &&
+          labels.place(placement.x, labelY + labelHeight / 2, labelWidth / scale, 20)) {
+        labelMarkup += `<g class="garden-border-label" pointer-events="none">
+          <rect x="${placement.x - labelWidth / 2}" y="${labelY}" width="${labelWidth}" height="${labelHeight}" rx="${labelHeight / 2}" vector-effect="non-scaling-stroke"/>
+          <text x="${placement.x}" y="${labelY + labelHeight * 0.68}" font-size="${labelFontSize}">${esc(border.name)}</text>
+        </g>`;
+      }
+      if (planning.showLabels !== false) visibleZones.forEach(zone => {
+        const names = zoneEntries(zone, plants, typeFilter).map(entry => {
+          const plant = plants.find(item => item.id === entry.plantId);
+          return plant ? `${plant.name}${entry.count ? ' ×' + entry.count : ''}` : '(deleted plant)';
+        }).join(' · ');
+        if (!names || !labelFitsZone(zone.points, 0.01 / scale)) return;
+        const center = centroid(zone.points);
+        const dx = center.x - centerX, dy = center.y - centerY;
+        const x = placement.x + 0.01 * (dx * Math.cos(angle) - dy * Math.sin(angle));
+        const y = -placement.y + 0.01 * (dx * Math.sin(angle) + dy * Math.cos(angle));
+        const width = (labels.width(names, 14, 600) + 16) * scale;
+        if (labels.place(x, y, width / scale, 20)) {
+          labelMarkup += `<g class="garden-plant-label" pointer-events="none"><rect x="${x - width / 2}" y="${y - labelHeight / 2}" width="${width}" height="${labelHeight}" rx="${labelHeight / 2}"/><text x="${x}" y="${y + labelHeight * 0.18}" font-size="${labelFontSize}">${esc(names)}</text></g>`;
+        }
+      });
+      const draggable = !placement.automatic && isLegacyBorder(border);
+      markup += `<g ${draggable ? `data-placement="${esc(placement.id)}"` : ''} transform="translate(${placement.x},${-placement.y}) rotate(${placement.rotation || 0}) scale(0.01) translate(${-centerX},${-centerY})" class="garden-placed-border${selected ? ' selected' : ''}">
         ${zones}<path d="${outline}" fill="${selected ? '#e5a944' : '#f2d57c'}" fill-opacity=".35" stroke="${selected ? '#b54b19' : '#8a6122'}" stroke-width="3" vector-effect="non-scaling-stroke"/>
-      </g>
-      ${planning.showLabels === false ? '' : `<g class="garden-border-label" pointer-events="none">
-        <rect x="${placement.x - labelWidth / 2}" y="${labelY}" width="${labelWidth}" height="${labelHeight}" rx="${labelHeight / 2}" vector-effect="non-scaling-stroke"/>
-        <text x="${placement.x}" y="${labelY + labelHeight * 0.68}" font-size="${labelFontSize}">${esc(border.name)}</text>
-      </g>`}`;
+      </g>`;
     }
 
-    borderLayer.innerHTML = markup;
+    borderLayer.innerHTML = markup + labelMarkup;
   }
 
   function outlineMarkup(kind, stroke) {
     const points = outlinePoints(kind);
     if (!points?.length) return '';
     const isDraft = state.shapeDraft?.kind === kind;
-    const editable = isDraft || state.editingKind === kind;
+    const editable = isDraft || state.editingKind === kind || (kind === 'image' && !state.shapeDraft && !state.editingKind);
     const pointList = points.map(point => `${point.x},${-point.y}`).join(' ');
     const className = kind === 'image' ? 'garden-image-boundary' : 'garden-boundary';
     const closed = points.length >= 3;
@@ -468,7 +526,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
     const handles = editable
       ? points.map((point, index) => {
         const selected = index === state.selectedVertex && state.editingKind === kind;
-        return `<circle cx="${point.x}" cy="${-point.y}" r="${stroke * 3}" class="garden-outline-handle garden-outline-handle-${kind}${selected ? ' selected' : ''}" data-outline-vertex="${kind}:${index}" vector-effect="non-scaling-stroke"/>`;
+        return `<circle cx="${point.x}" cy="${-point.y}" r="${10 * view.w / svg.clientWidth}" class="garden-outline-handle garden-outline-handle-${kind}${selected ? ' selected' : ''}" data-outline-vertex="${kind}:${index}" vector-effect="non-scaling-stroke"/>`;
       }).join('')
       : '';
     return path + handles;
@@ -489,7 +547,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
     placementsList.replaceChildren();
     for (const placement of planning.placements) {
       const border = borders.find(item => item.id === placement.borderId);
-      if (!border) continue;
+      if (!border || !isLegacyBorder(border)) continue;
       const row = document.createElement('div');
       row.className = 'garden-placement-row';
       row.classList.toggle('selected', placement.id === state.selectedPlacement);
@@ -526,10 +584,11 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
       const remove = document.createElement('button');
       remove.type = 'button'; remove.className = 'gm-btn danger'; remove.innerHTML = GI.x;
       remove.title = remove.ariaLabel = `Remove ${border.name}`;
-      remove.onclick = () => {
+      remove.onclick = async () => {
+        if (!await confirmRemove(`Remove the saved map position for “${border.name}”? The border itself will be kept.`)) return;
         planning.placements = planning.placements.filter(item => item.id !== placement.id);
         if (state.selectedPlacement === placement.id) state.selectedPlacement = null;
-        renderPlacementControls(); draw(); onChange();
+        populateBorderSelect(); renderPlacementControls(); draw(); onChange();
       };
       const rotationControls = document.createElement('div');
       rotationControls.className = 'garden-rotation-controls';
@@ -541,9 +600,9 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
 
   function populateBorderSelect() {
     borderSelect.replaceChildren();
-    const available = borders.filter(border => border.points.length >= 3);
+    const available = borders.filter(border => border.points.length >= 3 && isLegacyBorder(border) && !planning.placements.some(item => item.borderId === border.id));
     const placeholder = document.createElement('option');
-    placeholder.value = ''; placeholder.textContent = available.length ? 'Choose a border' : 'No borders yet';
+    placeholder.value = ''; placeholder.textContent = available.length ? 'Choose a border' : 'No unplaced older borders';
     borderSelect.append(placeholder);
     for (const border of available) {
       const option = document.createElement('option');
@@ -551,6 +610,10 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
       borderSelect.append(option);
     }
     container.querySelector('#garden-place-border').disabled = !available.length;
+    container.querySelector('[data-tool-open="place"]').hidden = !available.length && !planning.placements.some(item => {
+      const border = borders.find(candidate => candidate.id === item.borderId);
+      return border && isLegacyBorder(border);
+    });
   }
 
   async function loadBuildingFootprints() {
@@ -614,33 +677,28 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
   }
 
   function updateOutlineControls() {
-    for (const kind of ['image', 'garden']) {
-      const suffix = kind === 'image' ? 'image-area' : 'perimeter';
-      const drawing = state.shapeDraft?.kind === kind;
-      const editing = state.editingKind === kind;
-      const points = drawing ? state.shapeDraft.points : planning[shapeStorageKey(kind)];
-      const hasShape = !!planning[shapeStorageKey(kind)]?.length;
-      container.querySelector(`#garden-draw-${suffix}`).hidden = kind === 'image' || drawing || editing || hasShape;
-      container.querySelector(`#${kind === 'image' ? 'garden-edit-image-area' : 'garden-edit-perimeter'}`).hidden = kind === 'image' || drawing || editing || !hasShape;
-      container.querySelector(`#garden-finish-${suffix}`).hidden = !drawing;
-      container.querySelector(`#garden-undo-${suffix}`).hidden = !drawing;
-      const addPoint = container.querySelector(`#garden-add-${kind === 'image' ? 'image' : 'perimeter'}-point`);
-      addPoint.hidden = !editing;
-      addPoint.classList.toggle('on', editing && state.addPoint);
-      addPoint.setAttribute('aria-pressed', String(editing && state.addPoint));
-      container.querySelector(`#garden-remove-${kind === 'image' ? 'image' : 'perimeter'}-point`).hidden = !editing;
-      container.querySelector(`#garden-remove-${kind === 'image' ? 'image' : 'perimeter'}-point`).disabled = !editing || state.selectedVertex < 0 || !points || points.length <= 3;
-      container.querySelector(`#garden-done-edit-${kind === 'image' ? 'image-area' : 'perimeter'}`).hidden = !editing;
-      container.querySelector(`#garden-cancel-${suffix}`).hidden = kind === 'image' || (!drawing && !editing);
-      const reset = container.querySelector(`#garden-${kind === 'image' ? 'reset-image-area' : 'clear-perimeter'}`);
-      reset.hidden = kind === 'image' ? !editing : drawing || editing || !planning[shapeStorageKey(kind)]?.length;
-      container.querySelector(`#garden-finish-${suffix}`).disabled = (points?.length ?? 0) < 3;
-      container.querySelector(`#garden-undo-${suffix}`).disabled = !points?.length;
-      const hint = kind === 'image' ? imageAreaStatus : perimeterStatus;
-      hint.textContent = drawing ? `${points.length} ${points.length === 1 ? 'point' : 'points'}`
-        : editing ? (state.addPoint ? 'Tap the map to add a point.' : kind === 'image' ? 'Drag the points to extend or shrink the satellite image.' : 'Drag a point to move it.')
-          : hasShape ? '' : kind === 'image' ? 'Optional: limit the satellite image to an area.' : 'Trace your fences or hedges.';
-    }
+    const drawing = state.shapeDraft?.kind === 'garden';
+    const editing = state.editingKind === 'garden';
+    const points = drawing ? state.shapeDraft.points : planning.gardenBoundary;
+    const hasShape = !!planning.gardenBoundary?.length;
+    container.querySelector('#garden-draw-perimeter').hidden = drawing || editing || hasShape;
+    container.querySelector('#garden-edit-perimeter').hidden = drawing || editing || !hasShape;
+    container.querySelector('#garden-finish-perimeter').hidden = !drawing;
+    container.querySelector('#garden-undo-perimeter').hidden = !drawing;
+    const addPoint = container.querySelector('#garden-add-perimeter-point');
+    addPoint.hidden = !editing;
+    addPoint.classList.toggle('on', editing && state.addPoint);
+    addPoint.setAttribute('aria-pressed', String(editing && state.addPoint));
+    const removePoint = container.querySelector('#garden-remove-perimeter-point');
+    removePoint.hidden = !editing || state.selectedVertex < 0 || !points || points.length <= 3;
+    removePoint.disabled = removePoint.hidden;
+    container.querySelector('#garden-done-edit-perimeter').hidden = !editing;
+    container.querySelector('#garden-cancel-perimeter').hidden = !drawing && !editing;
+    container.querySelector('#garden-clear-perimeter').hidden = drawing || !hasShape;
+    container.querySelector('#garden-finish-perimeter').disabled = (points?.length ?? 0) < 3;
+    container.querySelector('#garden-undo-perimeter').disabled = !points?.length;
+    perimeterStatus.textContent = drawing ? `${points.length} ${points.length === 1 ? 'point' : 'points'}`
+      : editing ? (state.addPoint ? 'Tap to add a point.' : 'Drag the corners.') : '';
   }
 
   function startDrawing(kind) {
@@ -671,7 +729,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
     state.selectedVertex = -1;
     setViewMode('satellite');
     svg.classList.remove('placing');
-    status.textContent = 'Drag points to reshape.';
+    status.textContent = '';
     updateOutlineControls();
     draw();
   }
@@ -701,32 +759,37 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
 
   function cancelOutline() {
     if (state.editingKind && state.editSnapshot) {
-      planning[shapeStorageKey(state.editingKind)] = state.editSnapshot.map(point => ({ ...point }));
+      planning[shapeStorageKey(state.editingKind)] = state.editWasNew ? null : state.editSnapshot.map(point => ({ ...point }));
       onChange();
     }
     state.shapeDraft = null;
     state.editingKind = null;
     state.addPoint = false;
     state.editSnapshot = null;
+    state.editWasNew = false;
     state.selectedVertex = -1;
     state.mode = 'pan';
     svg.classList.remove('placing');
     status.textContent = '';
     updateOutlineControls();
     draw();
+    showTool(workspace, null);
   }
 
   function finishEditing() {
     if (!state.editingKind) return;
+    const wasNew = state.editWasNew;
     state.editingKind = null;
     state.addPoint = false;
     state.editSnapshot = null;
+    state.editWasNew = false;
     state.selectedVertex = -1;
     state.mode = 'pan';
     updateOutlineControls();
     draw();
     status.textContent = '';
     showTool(workspace, null);
+    if (wasNew) onChange();
   }
 
   function finishOutline(kind) {
@@ -799,7 +862,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
       planning.placements.push({ id, borderId: border.id, x: point.x, y: point.y, rotation: 0 });
     }
     state.selectedPlacement = id;
-    renderPlacementControls();
+    populateBorderSelect(); renderPlacementControls();
     state.mode = 'pan'; svg.classList.remove('placing');
     status.textContent = geo ? `${border.name} placed where you drew it.` : `${border.name} placed. Drag it to move.`;
     draw(); onChange();
@@ -814,6 +877,17 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
       return;
     }
     const point = pointAt(event);
+    const imageHandle = event.target.closest?.('[data-outline-vertex^="image:"]');
+    if (imageHandle && state.mode === 'pan' && !state.editingKind && !state.shapeDraft) {
+      const hadBoundary = !!planning.imageBoundary?.length;
+      if (!hadBoundary) planning.imageBoundary = initialImageBoundary();
+      const index = Number(imageHandle.dataset.outlineVertex.split(':')[1]);
+      state.gesture = {
+        type: 'move-outline-point', pointerId: event.pointerId, kind: 'image', index,
+        startX: point.x, startY: point.y, point: { ...planning.imageBoundary[index] }, hadBoundary,
+      };
+      return;
+    }
     if (state.mode === 'place' || state.mode === 'boundary') {
       state.gesture = {
         type: 'add', mode: state.mode, kind: state.shapeDraft?.kind,
@@ -939,6 +1013,10 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
       if (event.type === 'pointerup') {
         updateOutlineControls();
         onChange();
+      } else {
+        if (gesture.hadBoundary === false) planning.imageBoundary = null;
+        else if (planning[shapeStorageKey(gesture.kind)]?.[gesture.index]) planning[shapeStorageKey(gesture.kind)][gesture.index] = gesture.point;
+        draw();
       }
     } else if (gesture.type === 'pan') {
       const tapped = gesture.tap && event.type === 'pointerup' && Math.hypot(event.clientX - gesture.clientX, event.clientY - gesture.clientY) < 8;
@@ -986,20 +1064,23 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
     document.querySelector('#nav [data-nav="list"]')?.click();
   };
   toolsToggle.onclick = () => {
-    if (state.editingKind === 'image') finishEditing();
+    if (state.editingKind) finishEditing();
     setToolsOpen(workspace, toolsToggle, !workspace.classList.contains('garden-tools-open'));
   };
-  // The satellite tool is always editable: opening it shows draggable corner points.
   function openTool(name) {
-    if (state.editingKind === 'image' && name !== 'image') finishEditing();
-    if (name === 'image') {
-      if (!planning.imageBoundary?.length) {
-        const pad = 0.25, w = bounds.maxX - bounds.minX, h = bounds.maxY - bounds.minY;
-        const [x0, x1, y0, y1] = [bounds.minX - w * pad, bounds.maxX + w * pad, bounds.minY - h * pad, bounds.maxY + h * pad];
-        planning.imageBoundary = [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
-        onChange();
+    if (state.editingKind && state.editingKind !== name) finishEditing();
+    if (name === 'garden') {
+      const isNew = !planning.gardenBoundary?.length;
+      if (isNew) {
+        planning.gardenBoundary = [
+          { x: bounds.minX, y: bounds.minY }, { x: bounds.maxX, y: bounds.minY },
+          { x: bounds.maxX, y: bounds.maxY }, { x: bounds.minX, y: bounds.maxY },
+        ];
       }
-      startEditing('image');
+      startEditing('garden');
+      state.editWasNew = isNew;
+      updateOutlineControls();
+      draw();
     }
     showTool(workspace, name);
   }
@@ -1007,7 +1088,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
     button.onclick = () => {
       const name = button.dataset.toolOpen;
       if (workspace.dataset.tool !== name) return openTool(name);
-      if (state.editingKind === 'image') finishEditing(); else showTool(workspace, null);
+      if (state.editingKind) finishEditing(); else showTool(workspace, null);
     };
   });
   const savedSelect = container.querySelector('#garden-saved-select');
@@ -1020,46 +1101,27 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
   }
   savedSelect.onchange = () => onSelectGarden?.(savedSelect.value);
   container.querySelector('#garden-remove-saved').onclick = () => onRemoveGarden?.(savedSelect.value);
-  container.querySelector('[data-tool-open="gardens"]').hidden = gardens.length < 2;  container.querySelector('#garden-place-border').onclick = beginPlacement;
-  container.querySelector('#garden-draw-image-area').onclick = () => startDrawing('image');
+  container.querySelector('[data-tool-open="gardens"]').hidden = gardens.length < 2;
+  container.querySelector('#garden-place-border').onclick = beginPlacement;
   container.querySelector('#garden-draw-perimeter').onclick = () => startDrawing('garden');
-  container.querySelector('#garden-edit-image-area').onclick = () =>
-    state.editingKind === 'image' ? cancelOutline() : startEditing('image');
   container.querySelector('#garden-edit-perimeter').onclick = () =>
     state.editingKind === 'garden' ? cancelOutline() : startEditing('garden');
-  container.querySelector('#garden-finish-image-area').onclick = () => finishOutline('image');
   container.querySelector('#garden-finish-perimeter').onclick = () => finishOutline('garden');
-  container.querySelector('#garden-undo-image-area').onclick = () => {
-    state.shapeDraft?.kind === 'image' && state.shapeDraft.points.pop();
-    updateOutlineControls(); draw();
-  };
   container.querySelector('#garden-undo-perimeter').onclick = () => {
     state.shapeDraft?.kind === 'garden' && state.shapeDraft.points.pop();
     updateOutlineControls(); draw();
   };
-  container.querySelector('#garden-remove-image-point').onclick = () => removeSelectedOutlinePoint('image');
   container.querySelector('#garden-remove-perimeter-point').onclick = () => removeSelectedOutlinePoint('garden');
-  for (const [kind, id] of [['image', 'image'], ['garden', 'perimeter']]) {
-    container.querySelector(`#garden-add-${id}-point`).onclick = () => {
-      if (state.editingKind !== kind) return;
-      state.addPoint = !state.addPoint;
-      updateOutlineControls();
-    };
-  }
-  container.querySelector('#garden-done-edit-image-area').onclick = finishEditing;
-  container.querySelector('#garden-done-edit-perimeter').onclick = finishEditing;
-  container.querySelector('#garden-cancel-image-area').onclick = cancelOutline;
-  container.querySelector('#garden-cancel-perimeter').onclick = cancelOutline;
-  container.querySelector('#garden-reset-image-area').onclick = () => {
-    finishEditing();
-    planning.imageBoundary = null;
-    openTool('image');
+  container.querySelector('#garden-add-perimeter-point').onclick = () => {
+    if (state.editingKind !== 'garden') return;
+    state.addPoint = !state.addPoint;
     updateOutlineControls();
-    fitGarden();
-    if (planning.viewMode === 'lines') loadBuildingFootprints();
-    onChange();
   };
-  container.querySelector('#garden-clear-perimeter').onclick = () => {
+  container.querySelector('#garden-done-edit-perimeter').onclick = finishEditing;
+  container.querySelector('#garden-cancel-perimeter').onclick = cancelOutline;
+  container.querySelector('#garden-clear-perimeter').onclick = async () => {
+    if (!await confirmRemove('Remove the garden perimeter?')) return;
+    finishEditing();
     planning.gardenBoundary = null;
     updateOutlineControls();
     draw();
@@ -1083,6 +1145,7 @@ export function mountGardenMap(container, garden, { borders, plants, onChange, g
   renderPlacementControls();
   updateOutlineControls();
   state.resizeObserver = new ResizeObserver(resizeMap);
+  document.fonts.ready.then(() => { if (svg.isConnected) draw(); });
   state.resizeObserver.observe(svg);
   initialFrame = requestAnimationFrame(fitGarden);
   if (planning.viewMode === 'lines') loadBuildingFootprints();

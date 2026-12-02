@@ -17,13 +17,15 @@ const json = (body: unknown, status = 200) =>
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['found', 'color', 'bloomFrom', 'bloomTo', 'water',   'sun', 'height', 'notes'],
+  required: ['found', 'color', 'bloomFrom', 'bloomTo', 'foliageFrom', 'foliageTo', 'water', 'sun', 'height', 'notes'],
   properties: {
       height: { type: 'integer' },
     found: { type: 'boolean' },
     color: { type: 'string' },
     bloomFrom: { type: 'integer' },
     bloomTo: { type: 'integer' },
+    foliageFrom: { type: 'integer' },
+    foliageTo: { type: 'integer' },
     water: { type: 'string', enum: ['', 'low', 'medium', 'high'] },
     sun: { type: 'string', enum: ['', 'sun', 'partial', 'shade'] },
     notes: { type: 'string' },
@@ -35,6 +37,7 @@ Given a plant name (common name in any language, or Latin name), return its typi
 - found: false if the text is not a recognisable plant; then use empty values.
 - color: the main flower colour (or foliage colour if it is grown for foliage) as a #rrggbb hex.
 - bloomFrom / bloomTo: first and last flowering month as numbers 1-12 for Belgian conditions; 0 and 0 if it does not flower noticeably. A range may wrap around the year end.
+- foliageFrom / foliageTo: first and last months with visible foliage in Belgian conditions, 1-12; use 1 and 12 for evergreen plants, 0 and 0 if unknown. A range may wrap around the year end.
 - water: "low" (drought tolerant), "medium" or "high" (likes moist soil).
 - sun: "sun" (full sun), "partial" (partial shade) or "shade" (full shade).
 - height: typical mature height of the plant including flower stems, as whole centimetres (for example 60); 0 if unknown.
@@ -64,7 +67,7 @@ Deno.serve(async req => {
   const key = name.toLowerCase().replace(/\s+/g, ' ');
 
   const { data: cached } = await admin.from('plant_autofill_cache').select('result').eq('name_key', key).maybeSingle();
-  if (cached?.result && 'height' in cached.result) return json({ ...cached.result, cached: true });
+  if (cached?.result && 'height' in cached.result && 'foliageFrom' in cached.result && 'foliageTo' in cached.result) return json({ ...cached.result, cached: true });
 
   const day = new Date().toISOString().slice(0, 10);
   const { data: usage } = await admin.from('plant_autofill_usage').select('count').eq('user_id', userId).eq('day', day).maybeSingle();
@@ -101,11 +104,16 @@ Deno.serve(async req => {
   let bloomFrom = month(parsed.bloomFrom);
   let bloomTo = month(parsed.bloomTo);
   if (!bloomFrom || !bloomTo) bloomFrom = bloomTo = 0;
+  let foliageFrom = month(parsed.foliageFrom);
+  let foliageTo = month(parsed.foliageTo);
+  if (!foliageFrom || !foliageTo) foliageFrom = foliageTo = 0;
   const result = {
     found: !!parsed.found,
     color: /^#[0-9a-fA-F]{6}$/.test(parsed.color) ? parsed.color.toLowerCase() : '',
     bloomFrom,
     bloomTo,
+    foliageFrom,
+    foliageTo,
     water: ['low', 'medium', 'high'].includes(parsed.water) ? parsed.water : '',
     sun: ['sun', 'partial', 'shade'].includes(parsed.sun) ? parsed.sun : '',
     height: Number.isInteger(parsed.height) && parsed.height > 0 && parsed.height <= 3000 ? parsed.height : 0,

@@ -120,6 +120,8 @@ dialog h2 { margin: 0 0 8px; font-size: 1.15rem; }
 .garden-outline-handle.selected { fill: #ffd670; stroke: #342516; stroke-width: 3; }
 .garden-border-label rect { fill: rgba(31, 45, 34, .9); stroke: rgba(255,255,255,.92); stroke-width: 1; }
 .garden-border-label text { fill: #fff; stroke: none; font-family: system-ui, sans-serif; font-weight: 650; text-anchor: middle; pointer-events: none; }
+.garden-plant-label rect { fill: rgba(255,255,255,.94); stroke: #2f5d3a; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.garden-plant-label text { fill: #1f2a22; stroke: none; font-weight: 600; text-anchor: middle; }
 .garden-map-status { padding: 5px 9px; border-radius: 7px; background: rgba(255,255,255,.92); font-size: .78rem; pointer-events: none; }
 .garden-map-status:empty { display: none; }
 .garden-tool-section[hidden] { display: none; }
@@ -139,9 +141,6 @@ dialog h2 { margin: 0 0 8px; font-size: 1.15rem; }
 .settings-page { width: min(100%, 760px); margin: 0 auto; }
 .settings-page h2 { margin: 0 0 8px; font-size: 1.05rem; }
 .settings-page .card > :last-child { margin-bottom: 0; }
-.settings-page .cloud-setup { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fbfdf8; }
-.settings-page .cloud-setup summary { cursor: pointer; font-weight: 700; }
-.settings-page .cloud-setup code { font-size: .78rem; }
 .cloud-sync-choice { display: grid; gap: 8px; margin: 12px 0; padding: 12px; border: 1px solid #d5c695; border-radius: 10px; background: #fffaf0; }
 .cloud-sync-choice p { margin: 0; font-size: .86rem; }
 .cloud-sync-choice button { width: fit-content; }
@@ -327,8 +326,9 @@ input[type=color] { width: 52px; height: 46px; border-radius: 14px; border: 1px 
 .page { width: min(100%, 1100px); margin: 0 auto; padding: 8px 20px 24px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .page-head p { margin: 0; font-size: .95rem; }
-.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
 .card-grid .card { margin: 0; }
+.card-grid button.card { width: 100%; color: inherit; text-align: left; font: inherit; }
 input.search { border-radius: 24px; padding-left: 18px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .type-chip { padding: 8px 14px; min-height: 36px; font-size: .85rem; font-weight: 600; box-shadow: none; border-color: var(--line); background: var(--surface); }
@@ -414,13 +414,7 @@ dialog h2 { font-family: var(--font-head); font-weight: 600; font-size: 1.45rem;
 #stage-top #hint { display: flex; flex-direction: column; gap: 2px; max-width: min(100%, 460px); padding: 10px 14px; line-height: 1.35; }
 #stage-top #hint b { font-size: .92rem; }
 #stage-top #hint span { font-size: .8rem; opacity: .85; }
-#legend-toggle { position: absolute; right: 8px; bottom: 96px; display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.94); font-size: .82rem; box-shadow: 0 1px 6px rgba(0,0,0,.2); }
-#legend-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-#legend-toggle.on { background: var(--green); color: #fff; border-color: var(--green); }
-#legend { position: absolute; left: 8px; bottom: 28px; width: min(320px, calc(100% - 150px)); max-height: 46%; overflow-y: auto; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 6px 24px rgba(31,42,34,.22); }
-.lg-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 8px; font-size: .9rem; }
-.lg-close { border: 0; background: none; width: 28px; height: 28px; padding: 4px; color: var(--muted); }
-.lg-close svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.border-zone-list { margin-top: 12px; }
 .lg-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border: 0; background: none; padding: 8px 6px; border-radius: 12px; color: inherit; }
 .lg-row:hover, .lg-row.on { background: var(--soft); }
 .lg-num { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: #fff; font-size: .78rem; font-weight: 700; }
@@ -446,7 +440,6 @@ dialog h2 { font-family: var(--font-head); font-weight: 600; font-size: 1.45rem;
 .tool-actions button.with-text span { white-space: nowrap; }
 .tool-actions button.danger { background: var(--danger-soft); color: var(--danger); }
 .tool-actions button.primary:disabled { background: #b9c7bb; color: #fff; opacity: 1; }
-@media (max-width: 600px) { #legend { width: calc(100% - 16px); bottom: 140px; max-height: 38%; } }
 .tool-btns { align-self: flex-start; }
 
 /* ====== Design-system alignment (matches the Pencil mock-ups) ====== */
@@ -460,11 +453,16 @@ header #gear { display: none !important; }
 .seg.tabs button { min-height: 44px; font-size: .95rem; }
 dialog .seg { margin-bottom: 2px; }
 .row.two { flex-wrap: nowrap; align-items: flex-start; }
+@media (max-width: 600px) {
+  .row.two { flex-direction: column; }
+  .row.two > .grow { width: 100%; }
+}
 .months { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .months button { min-height: 38px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-weight: 600; font-size: .82rem; color: var(--ink); }
 .months button.on { background: var(--green); border-color: var(--green); color: #fff; }
 .months.autofilled { outline: 2px solid #e0c25a; outline-offset: 3px; border-radius: 12px; }
 #pl-months-hint { margin: 6px 0 0; }
+.clear-months { padding: 6px 0; border: 0; background: none; color: var(--green); font-size: .85rem; font-weight: 600; text-decoration: underline; }
 .swatch-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .swatches { display: flex; gap: 10px; flex-wrap: wrap; }
 .swatches button { width: 36px; height: 36px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); padding: 0; }
@@ -488,8 +486,14 @@ dialog.confirm { text-align: center; }
 .dlg-btns.stack .btn { width: 100%; }
 .mode-bar { flex: none; padding: 0 12px 10px; background: var(--bg); }
 .mode-bar .tool-modes { margin: 0; }
+.toolbar { max-height: 40%; overflow-y: auto; }
 .toolbar:empty, .toolbar:has(> .tool-actions:empty):not(:has(.tool-group)) { display: none; }
-@media (orientation: landscape) and (max-height: 520px) { .mode-bar { width: 190px; flex: none; padding: 8px; } .mode-bar .tool-modes { flex-direction: column; } }
+@media (orientation: landscape) and (max-height: 520px) {
+  .mode-bar { width: 150px; flex: none; padding: 8px; }
+  .mode-bar .tool-modes { flex-direction: column; }
+  #main:has(#stage) .toolbar { width: 190px; max-height: none; }
+  #main:has(#stage) .toolbar:empty { display: none; }
+}
 .sync-pill { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 9px 14px; border-radius: 14px; background: var(--soft); color: var(--green); font-size: .85rem; font-weight: 500; }
 .sync-pill svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .bloom-now { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 18px; background: var(--soft); margin-bottom: 14px; }
@@ -524,3 +528,27 @@ nav button { min-width: 0; }
 .garden-placement-row > .gm-btn::after { font-size: .75rem; }
 .tool-modes button svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tool-modes button { font-weight: 600; }
+.editor-hint { position: relative; max-width: min(100%, 460px); pointer-events: auto; }
+#stage-top .editor-hint #hint { padding-right: 42px; }
+#hint-close { position: absolute; top: 4px; right: 6px; width: 32px; height: 32px; border: 0; background: transparent; color: #fff; font-size: 1.5rem; }
+#hint-show { position: absolute; right: 0; top: 0; pointer-events: auto; width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--green); font-weight: 700; }
+#add-plants { position: absolute; left: 12px; bottom: 36px; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 18px; border: 0; border-radius: 28px; background: var(--green); color: #fff; font-weight: 700; box-shadow: 0 3px 12px rgba(0,0,0,.2); }
+#add-plants svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+#add-plants:disabled { opacity: .5; }
+#add-plants.on { background: var(--green-dark); }
+#add-plants.on:disabled { opacity: 1; }
+#add-plants { z-index: 5; }
+#stage-top .editor-hint { max-width: min(calc(100% - 46px), 460px); }
+.border-views { display: flex; gap: 6px; padding-top: 6px; }
+.border-views button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 9px; padding: 6px 10px; background: var(--surface); color: var(--ink); }
+.border-views button.on { background: var(--green); color: #fff; }
+.border-views svg, .mode-bar svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (orientation: landscape) and (max-height: 520px) {
+  .border-views { flex-direction: column; }
+}
+.garden-filter { position: relative; }
+.garden-filter summary { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.96); cursor: pointer; font-size: .82rem; box-shadow: 0 1px 6px rgba(0,0,0,.2); }
+.garden-filter summary svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.garden-filter > div { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 160px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 3px 12px rgba(0,0,0,.18); }
+.garden-filter label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 0; color: var(--ink); }
+.garden-filter input { accent-color: var(--green); }

@@ -9,14 +9,10 @@ function readJSON(key) {
 }
 
 // Publishable keys are designed to be public; Row Level Security protects the data.
-const DEFAULT_CONFIG = {
+const CONFIG = {
   url: 'https://mwqqhixsfljggsaxptqd.supabase.co',
   publicKey: 'sb_publishable_hOuoA5gEMr0bav9gl6bm_A__3q58tNu',
 };
-
-function config() {
-  return readJSON(CONFIG_KEY) || DEFAULT_CONFIG;
-}
 
 function session() {
   return readJSON(SESSION_KEY);
@@ -36,15 +32,29 @@ function setLinkedAccount(value) {
   else localStorage.removeItem(LINK_KEY);
 }
 
+function removeLegacyConfig() {
+  const raw = localStorage.getItem(CONFIG_KEY);
+  if (!raw) return;
+  let previous;
+  try {
+    previous = JSON.parse(raw);
+  } catch (error) {
+    console.warn('Ignoring an invalid saved cloud connection.', error);
+  }
+  if (previous?.url !== CONFIG.url || previous?.publicKey !== CONFIG.publicKey) {
+    setSession(null);
+    setLinkedAccount(null);
+  }
+  localStorage.removeItem(CONFIG_KEY);
+}
+
+removeLegacyConfig();
+
 function normalizedSession(value) {
   return {
     ...value,
     expires_at: value.expires_at || Math.floor(Date.now() / 1000) + (value.expires_in || 3600),
   };
-}
-
-export function getCloudConfig() {
-  return config();
 }
 
 export function getStoredSession() {
@@ -75,49 +85,13 @@ export function clearAccountDirty(userId) {
   if (localStorage.getItem(DIRTY_KEY) === userId) localStorage.removeItem(DIRTY_KEY);
 }
 
-export function configureCloud(projectUrl, publicKey) {
-  let url;
-  try {
-    url = new URL(projectUrl.trim());
-  } catch {
-    throw new Error('Enter a valid Supabase project URL.');
-  }
-  if (!['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(url.hostname))) {
-    throw new Error('Use an HTTPS Supabase project URL.');
-  }
-  const key = publicKey.trim();
-  if (!key) throw new Error('Enter the Supabase publishable or anon public key.');
-  if (key.startsWith('sb_secret_')) throw new Error('Secret keys are not safe to use in the app. Use a publishable or anon key.');
-  const payload = key.split('.')[1];
-  if (payload) {
-    try {
-      const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
-      const claims = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
-      if (claims.role === 'service_role') throw new Error('Service-role keys are not safe to use in the app. Use a publishable or anon key.');
-    } catch (error) {
-      if (error.message.includes('Service-role keys')) throw error;
-    }
-  }
-  const value = { url: url.origin, publicKey: key };
-  const current = config();
-  if (current?.url !== value.url || current?.publicKey !== value.publicKey) {
-    setSession(null);
-    setLinkedAccount(null);
-    localStorage.removeItem(DIRTY_KEY);
-  }
-  localStorage.setItem(CONFIG_KEY, JSON.stringify(value));
-  return value;
-}
-
 async function request(path, { method = 'GET', body, token, allowNoContent = false } = {}) {
-  const settings = config();
-  if (!settings?.url || !settings?.publicKey) throw new Error('Set up the Supabase project connection first.');
   let response;
   try {
-    response = await fetch(`${settings.url}${path}`, {
+    response = await fetch(`${CONFIG.url}${path}`, {
       method,
       headers: {
-        apikey: settings.publicKey,
+        apikey: CONFIG.publicKey,
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
@@ -225,13 +199,12 @@ export async function saveUserData(data, expectedRevision, accessToken) {
 }
 
 export async function autofillPlant(name) {
-  const settings = config();
   const token = await getAccessToken();
   let response;
   try {
-    response = await fetch(`${settings.url}/functions/v1/plant-autofill`, {
+    response = await fetch(`${CONFIG.url}/functions/v1/plant-autofill`, {
       method: 'POST',
-      headers: { apikey: settings.publicKey, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { apikey: CONFIG.publicKey, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
     });
   } catch (error) {
