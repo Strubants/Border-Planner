@@ -2,6 +2,8 @@
 
 Changes are cached on the device and sync to Supabase when online. The cloud copy is authoritative for each account, so sign in with the same account on every device.
 
+Plant and border photos are resized and stored in the same private garden record and backups; no Storage bucket or SQL migration is needed. Older single border photos remain available. Many photos increase backup size, sync traffic and database usage; sync errors are shown in Account while the local copy remains on the device.
+
 ## 1. Use the built-in Supabase project
 
 The app uses the project configured in [`cloud-sync.js`](./cloud-sync.js). Garden records, including saved addresses and photos, are stored in that project.

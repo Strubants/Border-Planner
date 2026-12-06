@@ -1,12 +1,13 @@
 // Persistence in IndexedDB (handles photos, unlike localStorage).
 // Data model (JSON, kept platform-neutral so a native app can reuse it):
-// { version, plants:[{ id, name, color:'#rrggbb', bloomFrom:1-12|0, bloomTo:1-12|0, foliageFrom:1-12|0, foliageTo:1-12|0, water, sun, height (cm, 0 = unknown), notes }],
-//   borders: [{ id, name, photo, points:[{x,y}], geo:{gardenId,x,y,rot}|null, zones:[{ id, name, points, plants:[
+// { version, plants:[{ id, name, color:'#rrggbb', bloomFrom:1-12|0, bloomTo:1-12|0, foliageFrom:1-12|0, foliageTo:1-12|0, water, sun, height, plantingDistance, plantingDepth (cm, 0 = unknown), notes, photos }],
+//   borders: [{ id, name, photo (legacy), photos, points:[{x,y}], geo:{gardenId,x,y,rot}|null, zones:[{ id, name, points, plants:[
 //   { id, plantId (-> plants[].id), planted:'YYYY-MM-DD', note }] }] }],
 //   gardens:[{ id, address, location, parcel, planning: { viewMode, showGrid, snapToGrid,
 //   imageBoundary:[{x,y}]|null, gardenBoundary:[{x,y}]|null, showOfficialParcel,
 //   placements:[{id,borderId,x,y,rotation}] } }], activeGardenId, garden:<active garden>|null }
 // Geolocated borders appear automatically in their garden; saved placements are retained for older borders.
+// photos is an array of { id, date:'YYYY-MM-DD', image (JPEG data URL) }.
 
 const DB_NAME = 'borderplanner';
 const STORE = 'kv';

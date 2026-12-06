@@ -28,4 +28,4 @@ Alternatively, with the Supabase CLI: `supabase functions deploy plant-autofill`
 
 Sign in on the Account tab, open **Plants → + Add**, type a name and tap **Autofill**. AI-filled fields are highlighted so you can check them before saving.
 
-The function returns both bloom and foliage month ranges. Redeploy it after updating the app; cached results without foliage months are refreshed automatically. Plant fields are stored in the existing `user_data.data` JSONB column, so no database schema migration is required.
+The function returns bloom and foliage months, mature height, planting distance and (for tubers or bulbs) planting depth. Redeploy it after updating the app; old cached results are refreshed automatically on the next lookup. AI values are estimates and should be checked, especially for specific cultivars. Plant fields are stored in the existing `user_data.data` JSONB column, so no database schema migration is required.

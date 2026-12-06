@@ -327,7 +327,7 @@ function borderThumb(b) {
 
 function showList() {
   setNav('list');
-  setHeader('Borders', { actions: [{ label: '+ New', onClick: newBorderDialog }] });
+  setHeader('Borders');
   main.innerHTML = '<div class="pad page" id="items"></div>';
   const items = $('items');
   if (!data.borders.length) {
@@ -705,6 +705,8 @@ const ICONS = Object.fromEntries(Object.entries({
   list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  camera: '<path d="M4 7h3l2-3h6l2 3h3a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2V9a2 2 0 012-2z"/><circle cx="12" cy="13" r="3"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="M3 17l5-5 3 3 3-3 7 6"/>',
   toolbox: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M9 8V6a1 1 0 011-1h4a1 1 0 011 1v2M3 13h18M11 13v2h2v-2"/>',
 }).map(([k, v]) => [k, `<svg viewBox="0 0 24 24" aria-hidden="true">${v}</svg>`]));
 
@@ -1493,7 +1495,7 @@ function borderMenu(border) {
   openDialog(`<h2>${esc(border.name)}</h2>
     <div class="row" style="flex-direction:column;align-items:stretch;gap:8px">
       <button class="btn alt" id="m-rename">Rename</button>
-      <button class="btn alt" id="m-photo">${border.photo ? 'View / replace photo' : 'Add photo'}</button>
+      <button class="btn alt" id="m-photo">Photos</button>
       <button class="btn alt" id="m-3d">3D view</button>
       <button class="btn alt" id="m-cal">Colour calendar</button>
       <button class="btn danger" id="m-del">Delete border</button>
@@ -1527,36 +1529,94 @@ function borderMenu(border) {
   });
 }
 
-function photoDialog(border) {
-  openDialog(`<h2>Photo</h2>
-    ${border.photo ? `<img src="${border.photo}" style="width:100%;border-radius:8px">` : '<p class="muted">No photo yet.</p>'}
-    <label>Take or choose a photo</label><input type="file" accept="image/*" id="ph-file">
-    <div class="dlg-btns">${border.photo ? '<button class="btn danger" id="ph-del">Remove</button>' : ''}<button class="btn alt" id="ph-close">Close</button></div>`,
-  d => {
-    d.querySelector('#ph-close').onclick = closeDialog;
-    d.querySelector('#ph-del')?.addEventListener('click', () => { border.photo = null; save(); photoDialog(border); });
-    d.querySelector('#ph-file').onchange = async ev => {
-      const f = ev.target.files[0];
-      if (!f) return;
-      border.photo = await downscale(f, 1600);
-      save();
-      photoDialog(border);
+function photoGallery(owner) {
+  const photos = [...(owner.photos || [])].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const legacy = owner.photo ? [{ id: 'legacy', image: owner.photo, date: '' }] : [];
+  return `<section class="photo-gallery"><h3>Photos</h3>
+    <div class="photo-grid">${[...photos, ...legacy].map((photo, index) => `
+      <button type="button" class="photo-view" data-photo-id="${esc(photo.id)}" aria-label="View photo ${index + 1} of ${esc(owner.name)}"><img src="${esc(photo.image)}" alt=""></button>`).join('')}
+      <button type="button" class="photo-add" id="ph-camera-button" aria-label="Take a photo" title="Take a photo">${ICONS.camera}</button>
+      <button type="button" class="photo-add" id="ph-file-button" aria-label="Choose a photo" title="Choose a photo">${ICONS.image}</button>
+    </div>
+    <input type="file" accept="image/*" capture="environment" id="ph-camera" hidden>
+    <input type="file" accept="image/*" id="ph-file" hidden>
+  </section>`;
+}
+
+function mountPhotoGallery(d, owner, redraw) {
+  d.querySelectorAll('.photo-view').forEach(button => {
+    button.onclick = () => {
+      const viewer = document.createElement('dialog');
+      viewer.className = 'photo-viewer';
+      const image = button.querySelector('img').cloneNode();
+      const close = document.createElement('button');
+      close.className = 'btn alt';
+      close.textContent = 'Close';
+      close.onclick = () => viewer.close();
+      const remove = document.createElement('button');
+      remove.className = 'btn danger';
+      remove.textContent = 'Remove photo';
+      remove.onclick = async () => {
+        if (!await ask('Remove this photo?')) return;
+        if (!button.isConnected || !dlg.open || !viewer.open || ![...data.plants, ...data.borders].includes(owner)) return;
+        if (button.dataset.photoId === 'legacy') owner.photo = null;
+        else owner.photos = (owner.photos || []).filter(photo => photo.id !== button.dataset.photoId);
+        save(); viewer.close(); redraw();
+      };
+      const actions = document.createElement('div');
+      actions.className = 'dlg-btns';
+      actions.append(remove, close);
+      viewer.onclose = () => viewer.remove();
+      viewer.append(image, actions);
+      document.body.append(viewer);
+      viewer.showModal();
     };
   });
+  d.querySelector('#ph-camera-button').onclick = () => d.querySelector('#ph-camera').click();
+  d.querySelector('#ph-file-button').onclick = () => d.querySelector('#ph-file').click();
+  d.querySelectorAll('#ph-camera, #ph-file').forEach(input => { input.onchange = async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    event.target.disabled = true;
+    try {
+      const image = await downscale(file, 1600);
+      if (!event.target.isConnected || !dlg.open || ![...data.plants, ...data.borders].includes(owner)) return;
+      const now = new Date();
+      const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      (owner.photos ??= []).unshift({ id: uid(), date, image });
+      save(); redraw();
+    } catch (error) {
+      notify('Could not add photo: ' + (error.message || 'The image could not be opened.'));
+      event.target.disabled = false;
+      event.target.value = '';
+    }
+  }; });
+}
+
+function photoDialog(border) {
+  const draw = () => openDialog(`<h2>${esc(border.name)}</h2>${photoGallery(border)}
+    <div class="dlg-btns"><button class="btn alt" id="ph-close">Close</button></div>`,
+  d => {
+    d.querySelector('#ph-close').onclick = closeDialog;
+    mountPhotoGallery(d, border, draw);
+  });
+  draw();
 }
 
 function downscale(file, max) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const s = Math.min(1, max / Math.max(img.width, img.height));
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(img.src);
-      resolve(c.toDataURL('image/jpeg', 0.8));
+      try {
+        const s = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * s)); c.height = Math.max(1, Math.round(img.height * s));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.8));
+      } catch (error) { reject(error); }
+      finally { URL.revokeObjectURL(img.src); }
     };
-    img.onerror = reject;
+    img.onerror = () => { URL.revokeObjectURL(img.src); reject(new Error('The image could not be opened.')); };
     img.src = URL.createObjectURL(file);
   });
 }
@@ -1650,6 +1710,32 @@ function plantSummary(p) {
   ].filter(Boolean).join(' · ') || 'No details yet';
 }
 
+function plantDetails(plant) {
+  const range = (from, to) => from && to ? `${MONTHS[from - 1]} – ${MONTHS[to - 1]}` : 'Not set';
+  const fields = [
+    ['Type', PLANT_TYPES.find(([key]) => key === plant.type)?.[1] || 'Not set'],
+    ['Bloom months', range(plant.bloomFrom, plant.bloomTo)],
+    ['Foliage months', range(plant.foliageFrom, plant.foliageTo)],
+    ['Bloom colour', plant.color || 'Not set'],
+    ['Water', label(WATER, plant.water) || 'Not set'],
+    ['Sun / shade', label(SUN, plant.sun) || 'Not set'],
+    ['Height', plant.height ? `${plant.height} cm` : 'Not set'],
+    ['Planting distance', plant.plantingDistance ? `${plant.plantingDistance} cm` : 'Not set'],
+    ...(plant.type === 'tuber' ? [['Planting depth', plant.plantingDepth ? `${plant.plantingDepth} cm` : 'Not set']] : []),
+    ['Notes', plant.notes || 'Not set'],
+  ];
+  const draw = () => openDialog(`<h2>${esc(plant.name)}</h2>
+    <dl class="plant-details">${fields.map(([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+    ${photoGallery(plant)}
+    <div class="dlg-btns"><button class="btn alt" id="pd-close">Close</button><button class="btn" id="pd-edit">Edit plant</button></div>`,
+  d => {
+    d.querySelector('#pd-close').onclick = () => { closeDialog(); showPlants(); };
+    d.querySelector('#pd-edit').onclick = () => plantDialog(plant, updated => updated ? plantDetails(updated) : showPlants(), () => plantDetails(plant), true);
+    mountPhotoGallery(d, plant, draw);
+  });
+  draw();
+}
+
 // Create (plant = null) or edit a library plant. Calls onDone(plant) after saving; closes itself first.
 function plantDialog(plant, onDone, onCancel, canDelete = false) {
   const p = plant ?? { id: uid(), name: '', color: '#e8a2c1', bloomFrom: 0, bloomTo: 0, foliageFrom: 0, foliageTo: 0, water: '', sun: '', notes: '', type: '' };
@@ -1671,10 +1757,15 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
     <div class="row two"><div class="grow"><label>Water</label><select id="pl-water" class="seg">${opts(WATER, p.water)}</select></div>
     <div class="grow"><label>Sun / shade</label><select id="pl-sun" class="seg">${opts(SUN, p.sun)}</select></div></div>
     <label>Height (cm)</label><input type="number" id="pl-height" min="0" max="3000" step="1" inputmode="numeric" value="${p.height || ''}" placeholder="e.g. 60">
+    <label>Planting distance (cm)</label><input type="number" id="pl-distance" min="0" max="3000" step="1" inputmode="numeric" value="${p.plantingDistance || ''}" placeholder="Distance between plants">
+    <div id="pl-depth-row"><label>Planting depth (cm)</label><input type="number" id="pl-depth" min="0" max="3000" step="1" inputmode="numeric" value="${p.plantingDepth || ''}" placeholder="Depth for tubers"></div>
     <label>Notes</label><textarea id="pl-notes" rows="2">${esc(p.notes)}</textarea>
     <div class="dlg-btns">${plant && canDelete ? '<button class="btn danger" id="pl-del">Delete</button>' : ''}<button class="btn alt" id="pl-cancel">Cancel</button><button class="btn" id="pl-save">Save</button></div>`,
   d => {
     d.querySelector('#pl-cancel').onclick = () => { closeDialog(); onCancel?.(); };
+    const updateDepth = () => { d.querySelector('#pl-depth-row').hidden = d.querySelector('#pl-type').value !== 'tuber'; };
+    d.querySelector('#pl-type').addEventListener('change', updateDepth);
+    updateDepth();
     const msg = d.querySelector('#pl-autofill-msg');
     const showMsg = text => { msg.textContent = text; msg.hidden = !text; };
     d.querySelector('#pl-autofill').onclick = async e => {
@@ -1686,6 +1777,8 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
       showMsg('Looking up plant details…');
       try {
         const r = await cloud.autofillPlant(name);
+        if (!btn.isConnected || !dlg.open) return;
+        if (d.querySelector('#pl-name').value.trim() !== name) { showMsg('The plant name changed. Run autofill again.'); return; }
         if (!r.found) { showMsg('Plant not recognised. Check the spelling or try the Latin name.'); return; }
         const set = (id, value) => {
           const el = d.querySelector(id);
@@ -1703,10 +1796,13 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
         set('#pl-water', r.water);
         set('#pl-sun', r.sun);
         set('#pl-height', r.height);
+        set('#pl-distance', r.plantingDistance);
+        set('#pl-depth', r.plantingDepth);
         if (r.notes && !d.querySelector('#pl-notes').value.trim()) set('#pl-notes', r.notes);
-        showMsg('Filled in by AI. Please check the highlighted fields before saving.');
+        showMsg('Filled in by AI. Please check the highlighted fields before saving.' +
+          (!('plantingDistance' in r) || !('plantingDepth' in r) ? ' Update the plant-autofill function to fill planting distance and depth.' : ''));
       } catch (error) {
-        showMsg(error.message);
+        if (btn.isConnected && dlg.open) showMsg(error.message);
       } finally {
         btn.disabled = false;
       }
@@ -1723,6 +1819,10 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
       if (!name) { notify('Please enter a name.'); return; }
       const type = d.querySelector('#pl-type').value;
       if (!type) { notify('Please choose a type: Tuber, Plant or Bush / Tree.'); return; }
+      for (const [id, name] of [['#pl-distance', 'Planting distance'], ...(type === 'tuber' ? [['#pl-depth', 'Planting depth']] : [])]) {
+        const input = d.querySelector(id);
+        if (!input.validity.valid) { notify(`${name} must be a whole number between 0 and 3000 cm.`); return; }
+      }
       Object.assign(p, {
         name,
         type,
@@ -1734,6 +1834,8 @@ function plantDialog(plant, onDone, onCancel, canDelete = false) {
         water: d.querySelector('#pl-water').value,
         sun: d.querySelector('#pl-sun').value,
         height: Math.max(0, Math.round(+d.querySelector('#pl-height').value || 0)),
+        plantingDistance: Math.max(0, Math.round(+d.querySelector('#pl-distance').value || 0)),
+        plantingDepth: type === 'tuber' ? Math.max(0, Math.round(+d.querySelector('#pl-depth').value || 0)) : (p.plantingDepth || 0),
         notes: d.querySelector('#pl-notes').value.trim(),
       });
       if (!plant) data.plants.push(p);
@@ -1827,7 +1929,7 @@ function drawPlantLibrary(root) {
       c.innerHTML = `<span class="swatch" style="background:${esc(p.color)}"></span><div class="plant-info"><b>${esc(p.name)}</b>
         <div class="muted">${esc(plantSummary(p))}</div>
         <div class="muted" style="margin-top:4px">${places.length ? 'Planted in:<br>' + places.map(esc).join('<br>') : 'Not planted yet'}</div></div>`;
-      c.onclick = () => plantDialog(p, () => showPlants(), null, true);
+      c.onclick = () => plantDetails(p);
       $('res').append(c);
     }
   };
