@@ -769,9 +769,10 @@ function openEditor(borderId) {
   main.innerHTML = `
     <div id="modes" class="mode-bar"></div>
     <div id="stage"><svg id="sat"></svg><svg id="svg"></svg><div id="stage-top"><div class="editor-hint"${tipsHidden ? ' hidden' : ''}><div id="hint" role="status"></div><button type="button" id="hint-close" aria-label="Close tips">×</button></div><button type="button" id="hint-show" aria-label="Toggle tips" title="Toggle tips" aria-expanded="${!tipsHidden}">?</button><div id="type-filter" class="type-filter" aria-label="Show plant types"></div></div>
-      <button type="button" id="add-plants" aria-label="Add plants" title="Add plants">${ICONS.plus}<span>Add plants</span></button>
+      <div class="stage-info"><button type="button" id="add-plants" aria-label="Add plants" title="Add plants">${ICONS.plus}<span>Add plants</span></button>
+      <div id="border-measurements" class="border-measurements" aria-label="Border measurements"></div><div id="sat-note"></div></div>
       <button type="button" id="label-toggle" aria-pressed="true">${ICONS.tag}<span>Labels</span></button>
-      <button type="button" id="sat-toggle" aria-pressed="false">${ICONS.layers}<span>Satellite</span></button><div id="sat-note"></div></div>
+      <button type="button" id="sat-toggle" aria-pressed="false">${ICONS.layers}<span>Satellite</span></button></div>
     <div class="toolbar" id="tools"></div>`;
   const svg = $('svg'), hint = $('hint'), tools = $('tools'), satSvg = $('sat'), satToggle = $('sat-toggle'), labelToggle = $('label-toggle'), typeFilterEl = $('type-filter'), stage = $('stage');
 
@@ -937,6 +938,14 @@ function openEditor(borderId) {
     const vh = vb.w * r.height / r.width;
     svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vh}`);
     renderSat([vb.x, vb.y, vb.w, vh], r.width);
+    const length = cm => cm > 0 && cm < 0.1 ? '<0.1 cm' : cm < 100 ? `${Number(cm.toFixed(cm < 10 ? 1 : 0))} cm` : `${Number((cm / 100).toFixed(2))} m`;
+    const points = st.mode === 'drawBorder' ? st.draft : st.mode === 'placeShape' && st.shape?.target === 'border' ? st.shape.points : border.points;
+    const dimensions = points.length >= 2 ? bbox(points) : null;
+    const area = points === border.points && points.length >= 3 ? ` · ${m2(polygonArea(points) / 100)} m²` : '';
+    const target = 70 * kk, magnitude = 10 ** Math.floor(Math.log10(target));
+    const scale = [1, 2, 5, 10].map(n => n * magnitude).filter(n => n <= target).pop();
+    $('border-measurements').innerHTML = `${dimensions ? `<div class="border-dimensions"><span>Overall</span> ${esc(length(dimensions.maxX - dimensions.minX))} × ${esc(length(dimensions.maxY - dimensions.minY))}${area}</div>` : ''}
+      <div class="border-scale"><span class="border-scale-line" style="width:${scale / kk}px"></span><span>${esc(length(scale))}</span></div>`;
     const satOn = !!(border.sat && geo);
     const px = n => n * kk;
     const poly = pts => pts.map(p => `${p.x},${p.y}`).join(' ');
@@ -969,6 +978,59 @@ function openEditor(borderId) {
       const pw = labels.width(label, 12, 600) + 18;
       if (labels.place(c.x, c.y, pw, 22)) {
         s += `<g class="editor-plant-label" pointer-events="none"><rect x="${c.x - px(pw / 2)}" y="${c.y - px(11)}" width="${px(pw)}" height="${px(22)}" rx="${px(11)}" fill="#fff" fill-opacity=".94" stroke="${col}" stroke-width="${px(1.5)}"/><text x="${c.x}" y="${c.y}" font-size="${px(12)}" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="#1f2a22">${esc(label)}</text></g>`;
+      }
+    }
+    if (points.length >= 2) {
+      const closed = points !== st.draft && points.length >= 3;
+      const screen = p => ({ x: (p.x - vb.x) / kk, y: (p.y - vb.y) / kk });
+      const edges = points.slice(0, closed ? points.length : -1).map((a, i) => {
+        const b = points[(i + 1) % points.length], d = dist(a, b);
+        return { a, b, d, i };
+      });
+      const winding = closed ? Math.sign(points.reduce((sum, p, i) => {
+        const q = points[(i + 1) % points.length];
+        return sum + p.x * q.y - q.x * p.y;
+      }, 0)) || 1 : 1;
+      const obstacles = [...stage.querySelectorAll('.editor-hint:not([hidden]), #hint-show, #type-filter, .stage-info, #label-toggle, #sat-toggle')]
+        .map(el => el.getBoundingClientRect())
+        .filter(box => box.width && box.height)
+        .map(box => ({ left: box.left - r.left, right: box.right - r.left, top: box.top - r.top, bottom: box.bottom - r.top }));
+      const handles = st.mode === 'edit' ? selPts().flatMap((p, i, pts) => [p, { x: (p.x + pts[(i + 1) % pts.length].x) / 2, y: (p.y + pts[(i + 1) % pts.length].y) / 2 }]) : [];
+      if (st.mode === 'placeShape' && st.shape) {
+        const frame = shapeFrame(st.shape.points, st.shape.rot || 0);
+        handles.push(...frame.handles, frame.rotHandle);
+      }
+      const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      const crosses = (a, b, box) => {
+        let low = 0, high = 1;
+        for (const [start, delta, min, max] of [[a.x, b.x - a.x, box.left, box.right], [a.y, b.y - a.y, box.top, box.bottom]]) {
+          if (!delta) { if (start < min || start > max) return false; }
+          else {
+            const t1 = (min - start) / delta, t2 = (max - start) / delta;
+            low = Math.max(low, Math.min(t1, t2)); high = Math.min(high, Math.max(t1, t2));
+            if (low > high) return false;
+          }
+        }
+        return true;
+      };
+      const segments = edges.map(({ a, b }) => [screen(a), screen(b)]);
+      for (const { a, b, d, i } of [...edges].sort((a, b) => b.d - a.d)) {
+        if (!d) continue;
+        const text = length(d), width = labels.width(text, 11, 600) + 14, height = 20;
+        const tx = (b.x - a.x) / d, ty = (b.y - a.y) / d;
+        if (d / kk < Math.abs(tx) * width + Math.abs(ty) * height + 24) continue;
+        const nx = winding * ty, ny = -winding * tx;
+        const offset = Math.abs(nx) * width / 2 + Math.abs(ny) * height / 2 + (st.mode === 'edit' ? 14 : 6);
+        for (const side of [1, -1]) {
+          const x = (a.x + b.x) / 2 + px(nx * offset * side), y = (a.y + b.y) / 2 + px(ny * offset * side);
+          const c = screen({ x, y }), box = { left: c.x - width / 2, right: c.x + width / 2, top: c.y - height / 2, bottom: c.y + height / 2 };
+          if (obstacles.some(obstacle => overlaps(box, obstacle))) continue;
+          if (segments.some(([p, q]) => crosses(p, q, box))) continue;
+          if (handles.some(p => { const h = screen(p); return h.x >= box.left - 14 && h.x <= box.right + 14 && h.y >= box.top - 14 && h.y <= box.bottom + 14; })) continue;
+          if (!labels.place(x, y, width, height)) continue;
+          s += `<g class="border-edge-label" data-edge="${i}" pointer-events="none"><rect x="${x - px(width / 2)}" y="${y - px(height / 2)}" width="${px(width)}" height="${px(height)}" rx="${px(10)}" stroke-width="${px(1)}"/><text x="${x}" y="${y}" font-size="${px(11)}" text-anchor="middle" dominant-baseline="central">${esc(text)}</text></g>`;
+          break;
+        }
       }
     }
     // draft
@@ -1191,7 +1253,10 @@ function openEditor(borderId) {
       w =  Math.min(Math.max((b.maxX - b.minX) * 0.3, 40), b.maxX - b.minX);
       h = Math.min(Math.max((b.maxY - b.minY) * 0.3, 40), b.maxY - b.minY);
     }
-    if (kind === 'circle') w = h = Math.min(w, h);
+    if (kind === 'circle') {
+      // The circle is a polygon, so size its actual area rather than an ideal circle's area.
+      w = h = onBorder ? Math.min(w, h) : Math.sqrt(10000 / polygonArea(shapePoints(kind, { x: 0, y: 0 }, 1, 1)));
+    }
     st.shape = { kind, target: onBorder ? 'border' : 'zone', points: shapePoints(kind, c, w, h) };
     st.shapesOpen = false;
     st.mode = 'placeShape';
