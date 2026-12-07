@@ -1,4 +1,4 @@
-const CACHE = 'border-planner-v60';
+const CACHE = 'border-planner-v61';
 const FILES = ['./', 'index.html', 'app.js', 'cloud-sync.js', 'garden-map.js', 'geometry.js', 'label-layout.js', 'plant-types.js', 'store.js', 'view3d.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {

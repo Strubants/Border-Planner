@@ -691,8 +691,6 @@ const ICONS = Object.fromEntries(Object.entries({
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
-  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
-  unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.5-2"/>',
   pointMinus: '<circle cx="9" cy="12" r="4"/><path d="M16 12h6"/>',
   ruler: '<rect x="2" y="8" width="20" height="8" rx="1"/><path d="M6 8v4M10 8v3M14 8v4M18 8v3"/>',
   details: '<path d="M4 6h16M4 12h16M4 18h10"/>',
@@ -771,12 +769,11 @@ function openEditor(borderId) {
   main.innerHTML = `
     <div id="modes" class="mode-bar"></div>
     <div id="stage"><svg id="sat"></svg><svg id="svg"></svg><div id="stage-top"><div class="editor-hint"${tipsHidden ? ' hidden' : ''}><div id="hint" role="status"></div><button type="button" id="hint-close" aria-label="Close tips">×</button></div><button type="button" id="hint-show" aria-label="Toggle tips" title="Toggle tips" aria-expanded="${!tipsHidden}">?</button><div id="type-filter" class="type-filter" aria-label="Show plant types"></div></div>
-      <div id="point-pop" hidden></div>
       <button type="button" id="add-plants" aria-label="Add plants" title="Add plants">${ICONS.plus}<span>Add plants</span></button>
       <button type="button" id="label-toggle" aria-pressed="true">${ICONS.tag}<span>Labels</span></button>
       <button type="button" id="sat-toggle" aria-pressed="false">${ICONS.layers}<span>Satellite</span></button><div id="sat-note"></div></div>
     <div class="toolbar" id="tools"></div>`;
-  const svg = $('svg'), hint = $('hint'), tools = $('tools'), satSvg = $('sat'), satToggle = $('sat-toggle'), labelToggle = $('label-toggle'), typeFilterEl = $('type-filter'), stage = $('stage'), pointPop = $('point-pop');
+  const svg = $('svg'), hint = $('hint'), tools = $('tools'), satSvg = $('sat'), satToggle = $('sat-toggle'), labelToggle = $('label-toggle'), typeFilterEl = $('type-filter'), stage = $('stage');
 
   const st = {
     mode: border.points.length ? 'view' : 'drawBorder', // view | edit | drawBorder | drawZone
@@ -1009,43 +1006,17 @@ function openEditor(borderId) {
       });
       pts.forEach((p, i) => {
         const sel = i === st.selVertex;
-        if (p.fixed) {
-          const r = px(sel ? 12 : 10);
-          s += `<rect x="${p.x - r}" y="${p.y - r}" width="${2 * r}" height="${2 * r}" fill="${sel ? '#b3382c' : '#2f6b3a'}" stroke="#fff" stroke-width="${px(2)}"/>`;
-        } else {
-          s += `<circle cx="${p.x}" cy="${p.y}" r="${px(sel ? 13 : 11)}" fill="${sel ? '#b3382c' : '#d6730a'}" stroke="#fff" stroke-width="${px(2.5)}"/>`;
-        }
+        s += `<circle cx="${p.x}" cy="${p.y}" r="${px(sel ? 13 : 11)}" fill="${sel ? '#b3382c' : '#d6730a'}" stroke="#fff" stroke-width="${px(2.5)}"/>`;
       });
     }
     svg.innerHTML = s;
-    renderPointPop();
-  }
-
-  function renderPointPop() {
-    const pts = selPts(), p = st.mode === 'edit' && st.selVertex >= 0 ? pts[st.selVertex] : null;
-    if (!p) { pointPop.hidden = true; return; }
-    const r = rect(), kk = k();
-    const locked = !!p.fixed, tooFew = pts.length <= 3, canRemove = !locked && !tooFew;
-    const note = locked ? 'Locked. Unlock to move or remove it.' : tooFew ? 'A shape needs at least 3 corners.' : 'Drag the corner to move it.';
-    if (pointPop.dataset.key !== `${st.selVertex}|${locked}|${tooFew}|${st.sel.kind}`) {
-      pointPop.dataset.key = `${st.selVertex}|${locked}|${tooFew}|${st.sel.kind}`;
-      pointPop.innerHTML = `<b>Corner ${st.selVertex + 1}</b><span class="pp-note">${note}</span><div class="pp-btns"><button type="button" class="pp-del" ${canRemove ? '' : 'disabled'}>${ICONS.trash}<span>Remove corner</span></button>${st.sel.kind === 'border' ? `<button type="button" class="pp-lock">${ICONS[locked ? 'unlock' : 'lock']}<span>${locked ? 'Unlock' : 'Lock in place'}</span></button>` : ''}</div>`;
-      pointPop.querySelector('.pp-del').onclick = deleteVertex;
-      pointPop.querySelector('.pp-lock')?.addEventListener('click', toggleLock);
-    }
-    const x = Math.min(Math.max((p.x - st.vb.x) / kk, 130), r.width - 130), y = (p.y - st.vb.y) / kk;
-    const below = y < 150;
-    pointPop.hidden = false;
-    pointPop.classList.toggle('below', below);
-    pointPop.style.left = x + 'px';
-    pointPop.style.top = (below ? y + 26 : y - 26) + 'px';
   }
 
   function renderTools() {
     const btn = (icon, label, { on, fn, disabled, kind, text } = {}) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.innerHTML = ICONS[icon] + (text ? `<span>${label}</span>` : '');
+      b.innerHTML = ICONS[icon] + (text ? `<span>${typeof text === 'string' ? esc(text) : esc(label)}</span>` : '');
       b.title = label;
       b.setAttribute('aria-label', label);
       b.classList.toggle('on', !!on);
@@ -1061,7 +1032,7 @@ function openEditor(borderId) {
     const drawing = st.mode === 'drawBorder' || st.mode === 'drawZone';
     const goMode = m => () => { st.mode = m; st.draft = []; st.shape = null; st.pendingShape = null; st.pendingPaste = false; st.selVertex = -1; st.shapesOpen = false; update(); };
 
-    // each group: [label, buttons]
+    // each group: [label, buttons, optional class]
     const groups = [];
     if (st.mode === 'placeShape') {
       const cancel = goMode(st.shape.target === 'border' ? 'drawBorder' : 'drawZone');
@@ -1094,29 +1065,40 @@ function openEditor(borderId) {
       }
     } else if (st.mode === 'edit') {
       const isZone = st.sel.kind === 'zone', zn = selZone();
-      const items = [];
       if (st.pendingPaste) {
-        groups.push(['Copy zone', [btn('x', 'Cancel copy', { fn: () => { st.pendingPaste = false; update(); }, text: true })]]);
-      } else if (isZone) items.push(
-        btn('copy', 'Copy zone', { fn: () => { zoneClipboard = JSON.parse(JSON.stringify(zn)); st.pendingPaste = true; st.selVertex = -1; notify('Tap where you want to paste the copied zone.'); update(); }, text: true }),
-        btn('trash', 'Delete zone', {
-          kind: 'danger', text: true,
-          fn: async () => {
-            if (await ask('Delete this zone and its plants?')) {
-              border.zones = border.zones.filter(z => z.id !== st.sel.id);
-              st.sel = { kind: 'border' }; save(); update();
-            }
-          },
-        }),
-      );
-      if (items.length) groups.push([`Selected: zone ${border.zones.indexOf(zn) + 1}`, items]);
+        groups.push(['Copy zone', [btn('x', 'Cancel copy', { fn: () => { st.pendingPaste = false; update(); }, text: true })], 'corner-tools']);
+      } else {
+        const pts = selPts(), point = pts[st.selVertex];
+        const label = point ? `Corner ${st.selVertex + 1}` : isZone ? `Selected: zone ${border.zones.indexOf(zn) + 1}` : 'Selected: border';
+        const buttons = [
+          btn('trash', 'Remove corner', { fn: deleteVertex, disabled: !point || pts.length <= 3, kind: 'danger', text: true }),
+        ];
+        if (isZone) {
+          buttons.push(
+            btn('copy', 'Copy zone', { fn: () => { zoneClipboard = JSON.parse(JSON.stringify(zn)); st.pendingPaste = true; st.selVertex = -1; notify('Tap where you want to paste the copied zone.'); update(); }, text: 'Copy' }),
+            btn('trash', 'Delete zone', {
+              kind: 'danger', text: true,
+              fn: async () => {
+                if (await ask('Delete this zone and its plants?')) {
+                  border.zones = border.zones.filter(z => z.id !== st.sel.id);
+                  st.sel = { kind: 'border' }; st.selVertex = -1; save(); update();
+                }
+              },
+            }),
+          );
+        } else {
+          buttons.push(btn('trash', 'Delete border', { fn: () => deleteBorder(border), kind: 'danger', text: true }));
+        }
+        groups.push([label, buttons, 'corner-tools']);
+      }
     }
     if (groups.length) {
       const row = document.createElement('div');
       row.className = 'tool-actions';
-      for (const [name, buttons] of groups) {
+      for (const [name, buttons, className] of groups) {
         const g = document.createElement('div');
         g.className = 'tool-group';
+        if (className) g.classList.add(className);
         const label = document.createElement('span');
         label.className = 'tool-label';
         label.textContent = name;
@@ -1156,9 +1138,9 @@ function openEditor(borderId) {
     const closeHelp = n < 3 ? `Tap ${3 - n} more to make a shape.` : 'Keep tapping corners, or tap the green first point (or Finish) to close it.';
     const H = {
       view: border.zones.length ? ['View', 'Tap a zone to see its plants. Drag to pan, pinch to zoom.'] : ['Nothing planted yet', 'Tap “Add plants” to mark where you planted something.'],
-      edit: st.selVertex >= 0 ? [`Corner ${st.selVertex + 1} selected`, 'Drag it to move it, or use the buttons next to it.']
+      edit: st.selVertex >= 0 ? [`Corner ${st.selVertex + 1} selected`, selPts().length <= 3 ? 'Drag to move it. A shape needs at least 3 corners.' : 'Drag it to move it, or use the corner tools in the toolbar.']
         : st.sel.kind === 'zone' ? ['Editing a zone', 'Drag the zone to move it · drag a corner to reshape · tap a + to add a corner · square handles resize · round handle rotates.']
-        : ['Editing the border', 'Drag a corner to move it · tap a + to add a corner · tap a corner to remove or lock it. Tap a zone to edit that instead.'],
+        : ['Editing the border', 'Drag a corner to move it · tap a + to add a corner · tap a corner to remove it. Tap a zone to edit that instead.'],
       drawBorder: n ? [`${n} corner${n === 1 ? '' : 's'} placed`, closeHelp] : [drawTitle, 'Tap each corner of the bed in order, or pick a ready-made shape.'],
       drawZone: n ? [`${n} corner${n === 1 ? '' : 's'} placed`, closeHelp] : [drawTitle, 'Drag to draw, tap corners, or choose Circle.'],
       placeShape: ['Position the shape', st.shape?.kind === 'circle' ? 'Drag the points to reshape · square handles resize · round handle rotates.' : 'Drag to move · square handles resize · round handle rotates. Press Place shape when it fits.'],
@@ -1270,16 +1252,9 @@ function openEditor(borderId) {
     }
   }
 
-  function toggleLock() {
-    const p = border.points[st.selVertex];
-    if (!p) return;
-    if (p.fixed) delete p.fixed; else p.fixed = true;
-    save(); update();
-  }
-
   function deleteVertex() {
     const pts = selPts();
-    if (st.selVertex >= 0 && pts.length > 3 && !pts[st.selVertex].fixed) { pts.splice(st.selVertex, 1); st.selVertex = -1; save(); update(); }
+    if (st.selVertex >= 0 && pts.length > 3) { pts.splice(st.selVertex, 1); st.selVertex = -1; save(); update(); }
   }
 
   // ----- pointer handling: pan, pinch, drag vertices, tap -----
@@ -1342,7 +1317,7 @@ function openEditor(borderId) {
       const zone = selZone();
       g.backup = pts.map(p => ({ ...p }));
       const vi = pts.findIndex(p => dpx(p, pt) < 18);
-      if (vi >= 0) { g.type = pts[vi].fixed ? 'pan' : 'vertex'; g.keep = true; g.i = vi; st.selVertex = vi; renderTools(); render(); return; }
+      if (vi >= 0) { g.type = 'vertex'; g.keep = true; g.i = vi; st.selVertex = vi; renderTools(); render(); return; }
       const mi = pts.findIndex((p, i) => dpx({ x: (p.x + pts[(i + 1) % pts.length].x) / 2, y: (p.y + pts[(i + 1) % pts.length].y) / 2 }, pt) < 16);
       if (mi >= 0) {
         const q = pts[(mi + 1) % pts.length];
@@ -1491,6 +1466,13 @@ function openEditor(borderId) {
   document.fonts.ready.then(() => { if (svg.isConnected) render(); });
 }
 
+async function deleteBorder(border) {
+  if (await ask(`Delete “${border.name}” and everything in it?`)) {
+    data.borders = data.borders.filter(b => b !== border);
+    save(); closeDialog(); showList();
+  }
+}
+
 function borderMenu(border) {
   openDialog(`<h2>${esc(border.name)}</h2>
     <div class="row" style="flex-direction:column;align-items:stretch;gap:8px">
@@ -1520,12 +1502,7 @@ function borderMenu(border) {
       open3D({ border, plantsOf: z => z.plants.map(e => ({ ...rp(e), count: e.count })) });
     };
     d.querySelector('#m-cal').onclick = () => calendarDialog([border]);
-    d.querySelector('#m-del').onclick = async () => {
-      if (await ask(`Delete “${border.name}” and everything in it?`)) {
-        data.borders = data.borders.filter(b => b !== border);
-        save(); closeDialog(); showList();
-      }
-    };
+    d.querySelector('#m-del').onclick = () => deleteBorder(border);
   });
 }
 

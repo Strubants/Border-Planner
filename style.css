@@ -435,21 +435,29 @@ dialog h2 { font-family: var(--font-head); font-weight: 600; font-size: 1.45rem;
 .lg-main small { color: var(--muted); font-size: .76rem; line-height: 1.3; }
 .lg-dots { display: flex; gap: 3px; flex: none; }
 .lg-dots i { width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); }
-#point-pop { position: absolute; z-index: 5; transform: translate(-50%, -100%); display: flex; flex-direction: column; gap: 6px; width: 236px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 8px 28px rgba(31,42,34,.28); }
-#point-pop.below { transform: translate(-50%, 0); }
-#point-pop b { font-size: .95rem; }
-#point-pop .pp-note { font-size: .78rem; color: var(--muted); }
-.pp-btns { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
-.pp-btns button { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 14px; border-radius: 21px; border: 1px solid var(--line); background: var(--bg); font-weight: 600; color: var(--ink); }
-.pp-btns button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.pp-btns .pp-del { background: var(--danger); border-color: var(--danger); color: #fff; }
-.pp-btns button:disabled { opacity: .45; }
 .tool-actions { padding: 10px 12px 0; }
 .tool-group { flex: 1 1 100%; }
 .tool-label { font-size: .72rem; }
 .tool-btns { flex-wrap: wrap; }
 .tool-actions button.with-text { min-height: 44px; padding: 0 14px; gap: 6px; font-weight: 600; }
 .tool-actions button.with-text span { white-space: nowrap; }
+.corner-tools { min-width: 0; }
+.corner-tools .tool-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.corner-tools .tool-btns { align-self: stretch; flex-wrap: nowrap; }
+.corner-tools .tool-btns button:last-child:not(:only-child) { margin-left: auto; }
+.toolbar:has(.corner-tools) { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+@media (max-width: 480px), (orientation: landscape) and (max-height: 520px) {
+  .corner-tools .tool-btns button.with-text { padding: 0 5px; gap: 3px; font-size: .75rem; }
+  .corner-tools .tool-btns button svg { width: 18px; height: 18px; }
+}
+@media (max-width: 319px) and (orientation: portrait) {
+  .corner-tools .tool-btns button:not(:last-child) svg { display: none; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .tool-actions:has(.corner-tools) { padding-left: 4px; padding-right: 4px; }
+  .corner-tools .tool-btns button:not(:last-child) span { display: none; }
+  .corner-tools .tool-btns button:last-child:not(:only-child) svg { display: none; }
+}
 .tool-actions button.danger { background: var(--danger-soft); color: var(--danger); }
 .tool-actions button.primary:disabled { background: #b9c7bb; color: #fff; opacity: 1; }
 .tool-btns { align-self: flex-start; }
