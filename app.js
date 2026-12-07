@@ -1549,25 +1549,71 @@ function mountPhotoGallery(d, owner, redraw) {
       viewer.showModal();
     };
   });
-  d.querySelector('#ph-camera-button').onclick = () => d.querySelector('#ph-camera').click();
+  const addPhoto = image => {
+    if (!d.isConnected || !dlg.open || ![...data.plants, ...data.borders].includes(owner)) return;
+    const now = new Date();
+    const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    (owner.photos ??= []).unshift({ id: uid(), date, image });
+    save(); redraw();
+  };
+  // Live camera works in browsers and installed PWAs; the capture input is the fallback.
+  d.querySelector('#ph-camera-button').onclick = () => {
+    if (!navigator.mediaDevices?.getUserMedia) return d.querySelector('#ph-camera').click();
+    openCameraViewer(addPhoto, () => d.querySelector('#ph-camera').click());
+  };
   d.querySelector('#ph-file-button').onclick = () => d.querySelector('#ph-file').click();
   d.querySelectorAll('#ph-camera, #ph-file').forEach(input => { input.onchange = async event => {
     const file = event.target.files[0];
     if (!file) return;
     event.target.disabled = true;
     try {
-      const image = await downscale(file, 1600);
-      if (!event.target.isConnected || !dlg.open || ![...data.plants, ...data.borders].includes(owner)) return;
-      const now = new Date();
-      const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-      (owner.photos ??= []).unshift({ id: uid(), date, image });
-      save(); redraw();
+      addPhoto(await downscale(file, 1600));
     } catch (error) {
       notify('Could not add photo: ' + (error.message || 'The image could not be opened.'));
       event.target.disabled = false;
       event.target.value = '';
     }
   }; });
+}
+
+async function openCameraViewer(onPhoto, fallback) {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+  } catch (error) {
+    if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') notify('Camera access was denied. Allow camera access in your browser settings, or choose a photo instead.');
+    else fallback();
+    return;
+  }
+  const viewer = document.createElement('dialog');
+  viewer.className = 'photo-viewer camera-viewer';
+  const video = document.createElement('video');
+  video.autoplay = true; video.muted = true; video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.srcObject = stream;
+  const snap = document.createElement('button');
+  snap.className = 'btn'; snap.textContent = 'Take photo'; snap.disabled = true;
+  const cancel = document.createElement('button');
+  cancel.className = 'btn alt'; cancel.textContent = 'Cancel';
+  const actions = document.createElement('div');
+  actions.className = 'dlg-btns';
+  actions.append(cancel, snap);
+  video.onloadedmetadata = () => { snap.disabled = false; };
+  cancel.onclick = () => viewer.close();
+  snap.onclick = () => {
+    const max = 1600;
+    const s = Math.min(1, max / Math.max(video.videoWidth, video.videoHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(video.videoWidth * s)); c.height = Math.max(1, Math.round(video.videoHeight * s));
+    c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+    const image = c.toDataURL('image/jpeg', 0.8);
+    viewer.close();
+    onPhoto(image);
+  };
+  viewer.onclose = () => { stream.getTracks().forEach(t => t.stop()); viewer.remove(); };
+  viewer.append(video, actions);
+  document.body.append(viewer);
+  viewer.showModal();
 }
 
 function photoDialog(border) {
