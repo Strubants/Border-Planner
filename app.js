@@ -697,12 +697,11 @@ const ICONS = Object.fromEntries(Object.entries({
   rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
   oval: '<ellipse cx="12" cy="12" rx="9" ry="6"/>',
   triangle: '<path d="M12 4l9 16H3z"/>',
-  rotL: '<path d="M4 12a8 8 0 108-8H8"/><path d="M11 1L8 4l3 3"/>',
-  rotR: '<path d="M20 12a8 8 0 11-8-8h4"/><path d="M13 1l3 3-3 3"/>',
   tag: '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
   camera: '<path d="M4 7h3l2-3h6l2 3h3a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2V9a2 2 0 012-2z"/><circle cx="12" cy="13" r="3"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="M3 17l5-5 3 3 3-3 7 6"/>',
   toolbox: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M9 8V6a1 1 0 011-1h4a1 1 0 011 1v2M3 13h18M11 13v2h2v-2"/>',
@@ -729,7 +728,7 @@ function showBorderPlants(borderId) {
   currentEditorId = borderId;
   borderPlantListOpen = true;
   setHeader(`${border.name} · Plant list`, { back: () => openEditor(borderId) });
-  main.innerHTML = `<div class="pad page"><h2>Plants in ${esc(border.name)}</h2>
+  main.innerHTML = `<div class="pad page"><h2>Plants in this border</h2>
     <div id="border-list-filter" class="type-filter" aria-label="Show plant types"></div>
     <div id="border-zone-list" class="card border-zone-list"></div></div>`;
   const list = $('border-zone-list');
@@ -768,11 +767,14 @@ function openEditor(borderId) {
   });
   main.innerHTML = `
     <div id="modes" class="mode-bar"></div>
-    <div id="stage"><svg id="sat"></svg><svg id="svg"></svg><div id="stage-top"><div class="editor-hint"${tipsHidden ? ' hidden' : ''}><div id="hint" role="status"></div><button type="button" id="hint-close" aria-label="Close tips">×</button></div><button type="button" id="hint-show" aria-label="Toggle tips" title="Toggle tips" aria-expanded="${!tipsHidden}">?</button><div id="type-filter" class="type-filter" aria-label="Show plant types"></div></div>
+    <div id="stage"><svg id="sat"></svg><svg id="svg"></svg><div id="stage-top"><div class="editor-hint"${tipsHidden ? ' hidden' : ''}><div id="hint" role="status"></div><button type="button" id="hint-close" aria-label="Close tips">×</button></div><button type="button" id="hint-show" aria-label="Toggle tips" title="Toggle tips" aria-expanded="${!tipsHidden}">?</button></div>
       <div class="stage-info"><button type="button" id="add-plants" aria-label="Add plants" title="Add plants">${ICONS.plus}<span>Add plants</span></button>
-      <div id="border-measurements" class="border-measurements" aria-label="Border measurements"></div><div id="sat-note"></div></div>
-      <button type="button" id="label-toggle" aria-pressed="true">${ICONS.tag}<span>Labels</span></button>
-      <button type="button" id="sat-toggle" aria-pressed="false">${ICONS.layers}<span>Satellite</span></button></div>
+      <div id="sat-note"></div></div>
+      <div class="border-view-controls"><details class="garden-filter border-filter"><summary>${ICONS.filter}<span>Filter</span></summary><div>
+          <label><input type="checkbox" id="label-toggle"> Labels</label>
+          <label><input type="checkbox" id="sat-toggle"> Satellite view</label>
+          <div id="type-filter" aria-label="Show plant types"></div>
+        </div></details></div></div>
     <div class="toolbar" id="tools"></div>`;
   const svg = $('svg'), hint = $('hint'), tools = $('tools'), satSvg = $('sat'), satToggle = $('sat-toggle'), labelToggle = $('label-toggle'), typeFilterEl = $('type-filter'), stage = $('stage');
 
@@ -788,6 +790,7 @@ function openEditor(borderId) {
     sel: { kind: 'border' },
     selVertex: -1,
     vb: { x: 0, y: 0, w: 500 },
+    viewRotation: 0,
   };
 
   const selZone = () => st.sel.kind === 'zone' ? border.zones.find(z => z.id === st.sel.id) : null;
@@ -795,23 +798,34 @@ function openEditor(borderId) {
   const selPts = () => st.sel.kind === 'zone' ? (border.zones.find(z => z.id === st.sel.id)?.points ?? border.points) : border.points;
   const rect = () => svg.getBoundingClientRect();
   const k = () => st.vb.w / rect().width;
+  const viewCentre = () => ({ x: st.vb.x + st.vb.w / 2, y: st.vb.y + st.vb.w * rect().height / rect().width / 2 });
+  const viewPoint = p => rotatePoints([p], st.viewRotation, viewCentre())[0];
+  const unviewPoint = p => rotatePoints([p], -st.viewRotation, viewCentre())[0];
   let lastRect = null;
 
   function fit() {
     const r = rect();
     const pts = border.points.length ? border.points : [{ x: 0, y: 0 }, { x: 500, y: 350 }];
-    const b = bbox(pts);
+    const b = bbox(rotatePoints(pts, st.viewRotation, { x: 0, y: 0 }));
     const bw = Math.max(b.maxX - b.minX, 50), bh = Math.max(b.maxY - b.minY, 50);
     const pad = 1.2;
     const w = Math.max(bw * pad, (bh * pad * r.width) / r.height);
-    st.vb = { w, x: (b.minX + b.maxX) / 2 - w / 2, y: (b.minY + b.maxY) / 2 - (w * r.height / r.width) / 2 };
+    const centre = rotatePoints([{ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 }], -st.viewRotation, { x: 0, y: 0 })[0];
+    st.vb = { w, x: centre.x - w / 2, y: centre.y - (w * r.height / r.width) / 2 };
     lastRect = { width: r.width, height: r.height };
   }
 
   const world = e => {
     const r = rect(), kk = k();
-    return { x: st.vb.x + (e.clientX - r.left) * kk, y: st.vb.y + (e.clientY - r.top) * kk };
+    return unviewPoint({ x: st.vb.x + (e.clientX - r.left) * kk, y: st.vb.y + (e.clientY - r.top) * kk });
   };
+
+  function anchorView(anchor, clientX, clientY) {
+    const r = rect(), kk = k();
+    const offset = rotatePoints([{ x: (clientX - r.left - r.width / 2) * kk, y: (clientY - r.top - r.height / 2) * kk }], -st.viewRotation, { x: 0, y: 0 })[0];
+    st.vb.x = anchor.x - offset.x - st.vb.w / 2;
+    st.vb.y = anchor.y - offset.y - st.vb.w * r.height / r.width / 2;
+  }
 
   // Oriented frame of a shape: resize handles on the corners of its (rotated) box plus a rotate handle above it.
   function shapeFrame(points, rot = 0) {
@@ -873,21 +887,21 @@ function openEditor(borderId) {
   function renderSat(viewBox, widthPx) {
     const on = !!(border.sat && geo);
     stage.classList.toggle('sat-on', on);
-    satToggle.classList.toggle('on', on);
-    satToggle.setAttribute('aria-pressed', String(on));
+    satToggle.checked = on;
     satSvg.style.display = on ? '' : 'none';
     $('sat-note').textContent = on ? 'Imagery © Digitaal Vlaanderen' : '';
     if (!on) { satKey = ''; satSvg.innerHTML = ''; return; }
     satSvg.setAttribute('viewBox', viewBox.join(' '));
     const [vx, vy, vw, vh] = viewBox, a = geo.rot * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
-    const world = [[vx, vy], [vx + vw, vy], [vx + vw, vy + vh], [vx, vy + vh]].map(([x, y]) => ({ x: geo.x + 0.01 * (x * c - y * s), y: -geo.y + 0.01 * (x * s + y * c) }));
+    const world = [[vx, vy], [vx + vw, vy], [vx + vw, vy + vh], [vx, vy + vh]].map(([x, y]) => unviewPoint({ x, y })).map(({ x, y }) => ({ x: geo.x + 0.01 * (x * c - y * s), y: -geo.y + 0.01 * (x * s + y * c) }));
     const minX = Math.min(...world.map(p => p.x)), maxX = Math.max(...world.map(p => p.x));
     const minY = Math.min(...world.map(p => p.y)), maxY = Math.max(...world.map(p => p.y));
     const padX = (maxX - minX) * 0.25, padY = (maxY - minY) * 0.25;
     const tiles = orthoTiles({ x: minX - padX, y: minY - padY, w: maxX - minX + 2 * padX, h: maxY - minY + 2 * padY }, 0.01 * vw / Math.max(widthPx, 1));
     let g = satSvg.querySelector('g');
     if (!g) { g = document.createElementNS('http://www.w3.org/2000/svg', 'g'); satSvg.append(g); satKey = ''; }
-    g.setAttribute('transform', `scale(100) rotate(${-geo.rot}) translate(${-geo.x} ${geo.y})`);
+    const centre = viewCentre();
+    g.setAttribute('transform', `rotate(${st.viewRotation} ${centre.x} ${centre.y}) scale(100) rotate(${-geo.rot}) translate(${-geo.x} ${geo.y})`);
     if (tiles.key !== satKey) {
       satKey = tiles.key;
       g.innerHTML = tiles.markup;
@@ -898,26 +912,26 @@ function openEditor(borderId) {
     const z = selZone();
     if (z && !zoneShown(z)) { st.sel = { kind: 'border' }; st.selVertex = -1; }
     update();
-  });
+  }, { checkboxes: true });
 
   const syncLabelToggle = () => {
-    labelToggle.classList.toggle('on', st.showLabels);
-    labelToggle.setAttribute('aria-pressed', String(st.showLabels));
+    labelToggle.checked = st.showLabels;
   };
   syncLabelToggle();
-  labelToggle.onclick = () => {
-    st.showLabels = !st.showLabels;
+  labelToggle.onchange = () => {
+    st.showLabels = labelToggle.checked;
     localStorage.setItem('showZoneLabels', st.showLabels ? '1' : '0');
     syncLabelToggle(); render();
   };
 
-  satToggle.onclick = () => {
+  satToggle.onchange = () => {
     if (!(border.sat && geo)) {
       geo = resolveGeo();
       if (!geo) {
         notify(border.geo?.gardenId
           ? 'The border’s saved garden is unavailable. Restore that garden or place this older border in an existing garden first.'
           : 'Search your address in the My Garden tab first. The satellite image is placed using your garden address.');
+        satToggle.checked = false;
         return;
       }
       border.sat = true;
@@ -926,7 +940,6 @@ function openEditor(borderId) {
     }
     save(); update();
   };
-
   function render() {
     const r = rect(), kk = k();
     if (!r.width || !r.height) return;
@@ -940,16 +953,14 @@ function openEditor(borderId) {
     renderSat([vb.x, vb.y, vb.w, vh], r.width);
     const length = cm => cm > 0 && cm < 0.1 ? '<0.1 cm' : cm < 100 ? `${Number(cm.toFixed(cm < 10 ? 1 : 0))} cm` : `${Number((cm / 100).toFixed(2))} m`;
     const points = st.mode === 'drawBorder' ? st.draft : st.mode === 'placeShape' && st.shape?.target === 'border' ? st.shape.points : border.points;
-    const dimensions = points.length >= 2 ? bbox(points) : null;
-    const area = points === border.points && points.length >= 3 ? ` · ${m2(polygonArea(points) / 100)} m²` : '';
-    const target = 70 * kk, magnitude = 10 ** Math.floor(Math.log10(target));
-    const scale = [1, 2, 5, 10].map(n => n * magnitude).filter(n => n <= target).pop();
-    $('border-measurements').innerHTML = `${dimensions ? `<div class="border-dimensions"><span>Overall</span> ${esc(length(dimensions.maxX - dimensions.minX))} × ${esc(length(dimensions.maxY - dimensions.minY))}${area}</div>` : ''}
-      <div class="border-scale"><span class="border-scale-line" style="width:${scale / kk}px"></span><span>${esc(length(scale))}</span></div>`;
     const satOn = !!(border.sat && geo);
     const px = n => n * kk;
     const poly = pts => pts.map(p => `${p.x},${p.y}`).join(' ');
-    const labels = createLabelLayout(svg, vb);
+    const layout = createLabelLayout(svg, vb);
+    const labels = { width: layout.width, place: (x, y, width, height) => {
+      const p = viewPoint({ x, y });
+      return layout.place(p.x, p.y, width, height);
+    } };
     const zoneLabels = [];
     let s = '';
     const minor = vb.w < 600 ? 10 : vb.w < 2500 ? 50 : 100;
@@ -977,12 +988,12 @@ function openEditor(borderId) {
     for (const { center: c, label, col } of zoneLabels) {
       const pw = labels.width(label, 12, 600) + 18;
       if (labels.place(c.x, c.y, pw, 22)) {
-        s += `<g class="editor-plant-label" pointer-events="none"><rect x="${c.x - px(pw / 2)}" y="${c.y - px(11)}" width="${px(pw)}" height="${px(22)}" rx="${px(11)}" fill="#fff" fill-opacity=".94" stroke="${col}" stroke-width="${px(1.5)}"/><text x="${c.x}" y="${c.y}" font-size="${px(12)}" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="#1f2a22">${esc(label)}</text></g>`;
+        s += `<g class="editor-plant-label" pointer-events="none" transform="rotate(${-st.viewRotation} ${c.x} ${c.y})"><rect x="${c.x - px(pw / 2)}" y="${c.y - px(11)}" width="${px(pw)}" height="${px(22)}" rx="${px(11)}" fill="#fff" fill-opacity=".94" stroke="${col}" stroke-width="${px(1.5)}"/><text x="${c.x}" y="${c.y}" font-size="${px(12)}" font-weight="600" text-anchor="middle" dominant-baseline="central" fill="#1f2a22">${esc(label)}</text></g>`;
       }
     }
     if (points.length >= 2) {
       const closed = points !== st.draft && points.length >= 3;
-      const screen = p => ({ x: (p.x - vb.x) / kk, y: (p.y - vb.y) / kk });
+      const screen = p => { const q = viewPoint(p); return { x: (q.x - vb.x) / kk, y: (q.y - vb.y) / kk }; };
       const edges = points.slice(0, closed ? points.length : -1).map((a, i) => {
         const b = points[(i + 1) % points.length], d = dist(a, b);
         return { a, b, d, i };
@@ -991,7 +1002,7 @@ function openEditor(borderId) {
         const q = points[(i + 1) % points.length];
         return sum + p.x * q.y - q.x * p.y;
       }, 0)) || 1 : 1;
-      const obstacles = [...stage.querySelectorAll('.editor-hint:not([hidden]), #hint-show, #type-filter, .stage-info, #label-toggle, #sat-toggle')]
+      const obstacles = [...stage.querySelectorAll('.editor-hint:not([hidden]), #hint-show, .stage-info, .border-view-controls, .border-filter[open] > div')]
         .map(el => el.getBoundingClientRect())
         .filter(box => box.width && box.height)
         .map(box => ({ left: box.left - r.left, right: box.right - r.left, top: box.top - r.top, bottom: box.bottom - r.top }));
@@ -1018,9 +1029,10 @@ function openEditor(borderId) {
         if (!d) continue;
         const text = length(d), width = labels.width(text, 11, 600) + 14, height = 20;
         const tx = (b.x - a.x) / d, ty = (b.y - a.y) / d;
-        if (d / kk < Math.abs(tx) * width + Math.abs(ty) * height + 24) continue;
+        const screenTangent = rotatePoints([{ x: tx, y: ty }], st.viewRotation, { x: 0, y: 0 })[0];
+        if (d / kk < Math.abs(screenTangent.x) * width + Math.abs(screenTangent.y) * height + 24) continue;
         const nx = winding * ty, ny = -winding * tx;
-        const offset = Math.abs(nx) * width / 2 + Math.abs(ny) * height / 2 + (st.mode === 'edit' ? 14 : 6);
+        const offset = Math.abs(screenTangent.y) * width / 2 + Math.abs(screenTangent.x) * height / 2 + (st.mode === 'edit' ? 14 : 6);
         for (const side of [1, -1]) {
           const x = (a.x + b.x) / 2 + px(nx * offset * side), y = (a.y + b.y) / 2 + px(ny * offset * side);
           const c = screen({ x, y }), box = { left: c.x - width / 2, right: c.x + width / 2, top: c.y - height / 2, bottom: c.y + height / 2 };
@@ -1028,7 +1040,7 @@ function openEditor(borderId) {
           if (segments.some(([p, q]) => crosses(p, q, box))) continue;
           if (handles.some(p => { const h = screen(p); return h.x >= box.left - 14 && h.x <= box.right + 14 && h.y >= box.top - 14 && h.y <= box.bottom + 14; })) continue;
           if (!labels.place(x, y, width, height)) continue;
-          s += `<g class="border-edge-label" data-edge="${i}" pointer-events="none"><rect x="${x - px(width / 2)}" y="${y - px(height / 2)}" width="${px(width)}" height="${px(height)}" rx="${px(10)}" stroke-width="${px(1)}"/><text x="${x}" y="${y}" font-size="${px(11)}" text-anchor="middle" dominant-baseline="central">${esc(text)}</text></g>`;
+          s += `<g class="border-edge-label" data-edge="${i}" pointer-events="none" transform="rotate(${-st.viewRotation} ${x} ${y})"><rect x="${x - px(width / 2)}" y="${y - px(height / 2)}" width="${px(width)}" height="${px(height)}" rx="${px(10)}" stroke-width="${px(1)}"/><text x="${x}" y="${y}" font-size="${px(11)}" text-anchor="middle" dominant-baseline="central">${esc(text)}</text></g>`;
           break;
         }
       }
@@ -1071,7 +1083,8 @@ function openEditor(borderId) {
         s += `<circle cx="${p.x}" cy="${p.y}" r="${px(sel ? 13 : 11)}" fill="${sel ? '#b3382c' : '#d6730a'}" stroke="#fff" stroke-width="${px(2.5)}"/>`;
       });
     }
-    svg.innerHTML = s;
+    const centre = viewCentre();
+    svg.innerHTML = `<g transform="rotate(${st.viewRotation} ${centre.x} ${centre.y})">${s}</g>`;
   }
 
   function renderTools() {
@@ -1177,8 +1190,8 @@ function openEditor(borderId) {
     modes.className = 'tool-modes';
     const modeOn = m => st.mode === m || (m === 'drawZone' && st.mode === 'placeShape' && st.shape?.target === 'zone');
     modes.append(
-      btn('eye', 'Manage Border', { on: modeOn('view'), fn: goMode('view'), disabled: !hasBorder, text: true }),
-      btn('pencil', 'Move/Copy Plants', { on: modeOn('edit'), fn: goMode('edit'), disabled: !hasBorder, text: true }),
+      btn('eye', 'View Border', { on: modeOn('view'), fn: goMode('view'), disabled: !hasBorder, text: true }),
+      btn('pencil', 'Edit Border', { on: modeOn('edit'), fn: goMode('edit'), disabled: !hasBorder, text: true }),
     );
     const modeBar = $('modes');
     modeBar.replaceChildren(modes);
@@ -1199,12 +1212,12 @@ function openEditor(borderId) {
     const n = st.draft.length, drawTitle = st.mode === 'drawBorder' ? 'Draw the border' : 'Mark the planted area';
     const closeHelp = n < 3 ? `Tap ${3 - n} more to make a shape.` : 'Keep tapping corners, or tap the green first point (or Finish) to close it.';
     const H = {
-      view: border.zones.length ? ['View', 'Tap a zone to see its plants. Drag to pan, pinch to zoom.'] : ['Nothing planted yet', 'Tap “Add plants” to mark where you planted something.'],
+      view: border.zones.length ? ['View', 'Tap a zone to see its plants. Drag to pan, pinch to zoom. Rotate by dragging the middle mouse button sideways or twisting two fingers.'] : ['Nothing planted yet', 'Tap “Add plants” to mark where you planted something. Rotate by dragging the middle mouse button sideways or twisting two fingers.'],
       edit: st.selVertex >= 0 ? [`Corner ${st.selVertex + 1} selected`, selPts().length <= 3 ? 'Drag to move it. A shape needs at least 3 corners.' : 'Drag it to move it, or use the corner tools in the toolbar.']
         : st.sel.kind === 'zone' ? ['Editing a zone', 'Drag the zone to move it · drag a corner to reshape · tap a + to add a corner · square handles resize · round handle rotates.']
         : ['Editing the border', 'Drag a corner to move it · tap a + to add a corner · tap a corner to remove it. Tap a zone to edit that instead.'],
       drawBorder: n ? [`${n} corner${n === 1 ? '' : 's'} placed`, closeHelp] : [drawTitle, 'Tap each corner of the bed in order, or pick a ready-made shape.'],
-      drawZone: n ? [`${n} corner${n === 1 ? '' : 's'} placed`, closeHelp] : [drawTitle, 'Drag to draw, tap corners, or choose Circle.'],
+      drawZone: n ? [`${n} corner${n === 1 ? '' : 's'} placed`, closeHelp] : [drawTitle, 'Drag to draw, tap corners, or choose Circle. Rotate by dragging the middle mouse button sideways or twisting two fingers.'],
       placeShape: ['Position the shape', st.shape?.kind === 'circle' ? 'Drag the points to reshape · square handles resize · round handle rotates.' : 'Drag to move · square handles resize · round handle rotates. Press Place shape when it fits.'],
     };
     const [ht, hx] = st.pendingPaste ? ['Tap the map', 'Tap where you want to paste the copied zone.'] : st.pendingShape ? ['Tap the map', 'Tap where you want to put the shape.'] : H[st.mode];
@@ -1322,7 +1335,7 @@ function openEditor(borderId) {
     if (st.selVertex >= 0 && pts.length > 3) { pts.splice(st.selVertex, 1); st.selVertex = -1; save(); update(); }
   }
 
-  // ----- pointer handling: pan, pinch, drag vertices, tap -----
+  // ----- pointer handling: pan, zoom, rotate view, drag vertices, tap -----
   const ptrs = new Map();
   let g = null; // current single-pointer gesture
   let pinch = null;
@@ -1330,14 +1343,32 @@ function openEditor(borderId) {
   const dpx = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) / k();
 
   svg.addEventListener('pointerdown', e => {
+    if ((e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) || ptrs.size >= 2) return;
+    if (e.pointerType === 'mouse' && e.button === 1) e.preventDefault();
     svg.setPointerCapture(e.pointerId);
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 2) {
-      if (g?.type === 'freehand' && g.moved) { st.draft = []; update(); }
+      if (g?.type === 'freehand') st.draft = [];
+      if (g?.type === 'vertex') {
+        selPts().splice(0, selPts().length, ...g.backup);
+        st.selVertex = -1;
+      } else if (['shape-vertex', 'move', 'rotate', 'scale'].includes(g?.type)) {
+        g.holder.points = g.backup;
+        if (g.type === 'rotate') {
+          if (g.rotBefore === undefined) delete g.holder.rot;
+          else g.holder.rot = g.rotBefore;
+        }
+      }
       const [a, b] = [...ptrs.values()];
       const mid = { clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 };
-      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), w: st.vb.w, anchor: world(mid) };
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      pinch = { d: Math.max(d, 1), w: st.vb.w, anchor: world(mid), angle: d > 8 ? Math.atan2(b.y - a.y, b.x - a.x) : null };
       g = { type: 'none', moved: true };
+      update();
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button === 1) {
+      g = { type: 'view-rotate', sx: e.clientX, rotation: st.viewRotation, moved: true, keep: true };
       return;
     }
     const pt = world(e);
@@ -1364,7 +1395,7 @@ function openEditor(borderId) {
       const fr = shapeFrame(holder.points, holder.rot || 0);
       const rh = fr.rotHandle;
       if (dpx(rh, pt) < 18) {
-        Object.assign(g, { type: 'rotate', holder, keep: true, pivot: fr.pivot, rot0: holder.rot || 0, a0: Math.atan2(pt.y - fr.pivot.y, pt.x - fr.pivot.x), backup: holder.points.map(p => ({ ...p })) });
+        Object.assign(g, { type: 'rotate', holder, keep: true, pivot: fr.pivot, rot0: holder.rot || 0, rotBefore: holder.rot, a0: Math.atan2(pt.y - fr.pivot.y, pt.x - fr.pivot.x), backup: holder.points.map(p => ({ ...p })) });
         return;
       }
       const hd = fr.handles.find(h => dpx(h, pt) < 16);
@@ -1399,16 +1430,24 @@ function openEditor(borderId) {
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pinch && ptrs.size >= 2) {
       const [a, b] = [...ptrs.values()];
-      const r = rect();
       const nd = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const angle = Math.atan2(b.y - a.y, b.x - a.x);
+      if (nd > 8 && pinch.angle !== null) {
+        const delta = angle - pinch.angle;
+        st.viewRotation += Math.atan2(Math.sin(delta), Math.cos(delta)) * 180 / Math.PI;
+      }
+      pinch.angle = nd > 8 ? angle : null;
       st.vb.w = Math.min(Math.max(pinch.w * pinch.d / nd, 30), 50000);
-      const kk = st.vb.w / r.width;
-      st.vb.x = pinch.anchor.x - ((a.x + b.x) / 2 - r.left) * kk;
-      st.vb.y = pinch.anchor.y - ((a.y + b.y) / 2 - r.top) * kk;
+      anchorView(pinch.anchor, (a.x + b.x) / 2, (a.y + b.y) / 2);
       render();
       return;
     }
     if (!g) return;
+    if (g.type === 'view-rotate') {
+      st.viewRotation = g.rotation + (e.clientX - g.sx) * 0.5;
+      render();
+      return;
+    }
     if (!g.moved && Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 6) g.moved = true;
     if (g.type === 'freehand') {
       if (g.moved) {
@@ -1453,8 +1492,9 @@ function openEditor(borderId) {
       render();
     } else if (g.type === 'pan' && g.moved) {
       const kk = k();
-      st.vb.x -= (e.clientX - g.lx) * kk;
-      st.vb.y -= (e.clientY - g.ly) * kk;
+      const delta = rotatePoints([{ x: (e.clientX - g.lx) * kk, y: (e.clientY - g.ly) * kk }], -st.viewRotation, { x: 0, y: 0 })[0];
+      st.vb.x -= delta.x;
+      st.vb.y -= delta.y;
       g.lx = e.clientX; g.ly = e.clientY;
       render();
     }
@@ -1492,11 +1532,9 @@ function openEditor(borderId) {
 
   svg.addEventListener('wheel', e => {
     e.preventDefault();
-    const anchor = world(e), r = rect();
+    const anchor = world(e);
     st.vb.w = Math.min(Math.max(st.vb.w * (e.deltaY > 0 ? 1.15 : 1 / 1.15), 30), 50000);
-    const kk = st.vb.w / r.width;
-    st.vb.x = anchor.x - (e.clientX - r.left) * kk;
-    st.vb.y = anchor.y - (e.clientY - r.top) * kk;
+    anchorView(anchor, e.clientX, e.clientY);
     render();
   }, { passive: false });
 
@@ -1713,14 +1751,18 @@ function downscale(file, max) {
 function zoneDialog(border, zone, onClose, isNew) {
   const today = new Date().toISOString().slice(0, 10);
   const newEntry = () => ({ id: uid(), plantId: '', planted: today, note: '', count: 0 });
-  const plantOptions = sel => '<option value="">Choose a plant…</option>' +
-    [...data.plants].sort(byName).map(p => `<option value="${p.id}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}</option>`).join('') +
-    '<option value="__new__">＋ Create new plant…</option>';
   const plantHtml = e => {
     const p = data.plants.find(x => x.id === e.plantId);
     return `
-    <div class="plant" data-id="${e.id}">
-      <label>Plant</label><select class="p-plant">${plantOptions(e.plantId)}</select>
+    <div class="plant" data-id="${esc(e.id)}">
+      <label>Plant</label><input type="hidden" class="p-plant" value="${esc(e.plantId)}">
+      <details class="plant-picker"><summary>${p ? esc(p.name) : 'Choose a plant…'}</summary>
+        <div class="plant-picker-panel">
+          <input type="text" class="plant-search" placeholder="Search plants…" aria-label="Search plants" autocomplete="off">
+          <div class="plant-results"></div>
+          <button type="button" class="plant-create">＋ Create new plant…</button>
+        </div>
+      </details>
       ${p ? `<div class="muted" style="margin-top:4px"><span class="dot" style="background:${esc(p.color)}"></span>${esc(plantSummary(p))}</div>` : ''}
       <div class="row"><div class="grow"><label>Amount planted</label><div class="stepper"><button type="button" class="st-minus" aria-label="Fewer">−</button><input type="number" inputmode="numeric" min="0" step="1" class="p-count" value="${e.count ? esc(e.count) : ''}" placeholder="0"><button type="button" class="st-plus" aria-label="More">+</button></div></div>
       <div class="grow"><label>Planted on</label><input type="date" class="p-date" value="${esc(e.planted)}"></div></div>
@@ -1733,7 +1775,7 @@ function zoneDialog(border, zone, onClose, isNew) {
 
   const readAll = d => [...d.querySelectorAll('.plant')].map(el => ({
     id: el.dataset.id,
-    plantId: el.querySelector('.p-plant').value === '__new__' ? '' : el.querySelector('.p-plant').value,
+    plantId: el.querySelector('.p-plant').value,
     planted: el.querySelector('.p-date').value,
     count: Math.max(0, Math.floor(+el.querySelector('.p-count').value) || 0),
     note: el.querySelector('.p-note').value.trim(),
@@ -1756,11 +1798,26 @@ function zoneDialog(border, zone, onClose, isNew) {
         d.querySelector(id).addEventListener('input', e => { meta[key] = e.target.value; });
       }
       d.querySelector('#z-add').onclick = () => { const cur = readAll(d); cur.push(newEntry()); draw(cur); };
-      d.querySelectorAll('.p-plant').forEach(sel => sel.onchange = () => {
-        const cur = readAll(d);
-        if (sel.value !== '__new__') return draw(cur);
-        const id = sel.closest('.plant').dataset.id;
-        plantDialog(null, np => { cur.find(e => e.id === id).plantId = np.id; draw(cur); }, () => draw(cur));
+      d.querySelectorAll('.plant-picker').forEach(picker => {
+        const search = picker.querySelector('.plant-search'), results = picker.querySelector('.plant-results');
+        const showResults = () => {
+          const query = search.value.trim().toLocaleLowerCase();
+          const matches = data.plants.filter(p => p.name.toLocaleLowerCase().includes(query)).sort(byName);
+          results.innerHTML = matches.length ? matches.map(p => `<button type="button" class="plant-result" data-plant-id="${esc(p.id)}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)}</button>`).join('') : '<p class="muted">No plants found.</p>';
+        };
+        search.oninput = showResults;
+        picker.ontoggle = () => { if (picker.open) search.focus(); };
+        results.onclick = event => {
+          const button = event.target.closest('[data-plant-id]');
+          if (!button) return;
+          picker.closest('.plant').querySelector('.p-plant').value = button.dataset.plantId;
+          draw(readAll(d));
+        };
+        picker.querySelector('.plant-create').onclick = () => {
+          const cur = readAll(d), id = picker.closest('.plant').dataset.id;
+          plantDialog(null, np => { cur.find(e => e.id === id).plantId = np.id; draw(cur); }, () => draw(cur));
+        };
+        showResults();
       });
       d.querySelectorAll('.p-edit').forEach(bt => bt.onclick = () => {
         const cur = readAll(d);

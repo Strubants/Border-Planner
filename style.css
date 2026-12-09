@@ -236,15 +236,7 @@ dialog h2 { margin: 0 0 8px; font-size: 1.15rem; }
 #svg { position: relative; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; -webkit-user-select: none; }
 #sat { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #stage.sat-on { background: #20281f; }
-#sat-toggle, #label-toggle { position: absolute; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.94); font-size: .82rem; box-shadow: 0 1px 6px rgba(0,0,0,.2); }
-#label-toggle { bottom: 52px; }
-#sat-toggle svg, #label-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-#sat-toggle.on, #label-toggle.on { background: #2f6b3a; color: #fff; border-color: #2f6b3a; }
 .stage-info { position: absolute; left: 8px; bottom: 8px; max-width: calc(100% - 112px); display: flex; flex-direction: column; align-items: flex-start; gap: 5px; pointer-events: none; }
-.border-measurements { padding: 6px 9px; border: 1px solid rgba(95, 116, 87, .25); border-radius: 10px; background: rgba(255,255,255,.92); color: #354c38; font-size: .72rem; line-height: 1.35; font-weight: 600; }
-.border-dimensions span { color: #718071; font-weight: 500; }
-.border-scale { display: flex; align-items: center; gap: 7px; white-space: nowrap; font-size: .68rem; }
-.border-scale-line { height: 5px; border: solid #56705a; border-width: 0 1px 1px; }
 .border-edge-label rect { fill: rgba(255,255,255,.94); stroke: #ccd9c5; }
 .border-edge-label text { fill: #3e5b42; font-weight: 600; }
 #sat-note { font-size: .68rem; color: #fff; text-shadow: 0 0 3px #000; }
@@ -399,9 +391,9 @@ dialog h2 { font-family: var(--font-head); font-weight: 600; font-size: 1.45rem;
 .tool-label { color: var(--muted); }
 .tool-btns { background: var(--bg); border-radius: 16px; }
 .tool-actions button.on { background: var(--soft); box-shadow: inset 0 0 0 1.5px var(--green); }
-.tool-actions button.primary, .gm-btn.on, .gm-btn.primary, #sat-toggle.on, #label-toggle.on, .garden-view-toggle.on { background: var(--green); border-color: var(--green); color: #fff; }
+.tool-actions button.primary, .gm-btn.on, .gm-btn.primary, .garden-view-toggle.on { background: var(--green); border-color: var(--green); color: #fff; }
 #stage-top #hint { background: var(--ink); color: #fff; border-radius: 14px; padding: 9px 14px; }
-#sat-toggle, #label-toggle, .garden-view-toggle { border-color: var(--line); }
+.garden-view-toggle { border-color: var(--line); }
 .garden-map-wrap, .garden-card { border-radius: var(--radius); }
 .garden-sheet { border-radius: 22px; background: var(--surface); }
 .v3-bar { background: var(--green); }
@@ -581,3 +573,12 @@ nav button { min-width: 0; }
 .garden-filter > div { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 160px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 3px 12px rgba(0,0,0,.18); }
 .garden-filter label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 0; color: var(--ink); }
 .garden-filter input { accent-color: var(--green); }
+.border-view-controls { position: absolute; right: 8px; bottom: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.border-filter > div { min-width: 180px; }
+.plant-picker summary { padding: 11px 14px; min-height: 46px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); cursor: pointer; }
+.plant-picker-panel { margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); }
+.plant-results { max-height: 190px; overflow-y: auto; margin: 6px 0; }
+.plant-result, .plant-create { display: block; width: 100%; padding: 10px; border: 0; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; }
+.plant-result:hover, .plant-result:focus-visible, .plant-create:hover, .plant-create:focus-visible { background: var(--soft); }
+.plant-create { color: var(--green); font-weight: 700; }
+.plant-results p { margin: 10px; }
